@@ -900,6 +900,19 @@ async function handleDeleteGrok(request, env) {
   list = list.filter(function (a) { return a.id !== id; });
   if (list.length === before) return json({ ok: false, error: 'Not found' }, 404);
   await writeJsonArray(env, GROK_ACCOUNTS_KEY, list);
+
+  // Clear references from websites
+  let websites = await readJsonArray(env, WEBSITES_KEY);
+  let changed = false;
+  websites = websites.map(function (w) {
+    if (w.grokAccountId === id) {
+      changed = true;
+      return Object.assign({}, w, { grokAccountId: null });
+    }
+    return w;
+  });
+  if (changed) await writeJsonArray(env, WEBSITES_KEY, websites);
+
   return json({ ok: true, total: list.length });
 }
 
@@ -963,14 +976,18 @@ async function handleListWebsites(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   const websites = await readJsonArray(env, WEBSITES_KEY);
   const accounts = await readJsonArray(env, ACCOUNTS_KEY);
+  const grokAccounts = await readJsonArray(env, GROK_ACCOUNTS_KEY);
   const byId = {};
   accounts.forEach(function (a) { byId[a.id] = a; });
+  const grokById = {};
+  grokAccounts.forEach(function (a) { grokById[a.id] = a; });
 
   const enriched = websites.map(function (w) {
     return Object.assign({}, w, {
       cloudflareEmail: w.cloudflareAccountId && byId[w.cloudflareAccountId] ? byId[w.cloudflareAccountId].emailOrUsername : null,
       githubEmail: w.githubAccountId && byId[w.githubAccountId] ? byId[w.githubAccountId].emailOrUsername : null,
       cloudinaryEmail: w.cloudinaryAccountId && byId[w.cloudinaryAccountId] ? byId[w.cloudinaryAccountId].emailOrUsername : null,
+      grokEmail: w.grokAccountId && grokById[w.grokAccountId] ? grokById[w.grokAccountId].email : null,
     });
   });
   return json({ ok: true, websites: enriched, total: enriched.length });
@@ -993,7 +1010,9 @@ async function handleCreateWebsite(request, env) {
     cloudflareAccountId: body.cloudflareAccountId ? String(body.cloudflareAccountId).trim() : null,
     githubAccountId: body.githubAccountId ? String(body.githubAccountId).trim() : null,
     cloudinaryAccountId: body.cloudinaryAccountId ? String(body.cloudinaryAccountId).trim() : null,
+    grokAccountId: body.grokAccountId ? String(body.grokAccountId).trim() : null,
     notes: String(body.notes || '').trim(),
+    updates: String(body.updates || '').trim(),
     status: status,
     createdAt: now,
     updatedAt: now,
@@ -1036,7 +1055,11 @@ async function handleUpdateWebsite(request, env) {
     cloudinaryAccountId: body.cloudinaryAccountId !== undefined
       ? (body.cloudinaryAccountId ? String(body.cloudinaryAccountId).trim() : null)
       : prev.cloudinaryAccountId,
+    grokAccountId: body.grokAccountId !== undefined
+      ? (body.grokAccountId ? String(body.grokAccountId).trim() : null)
+      : prev.grokAccountId,
     notes: body.notes !== undefined ? String(body.notes).trim() : prev.notes,
+    updates: body.updates !== undefined ? String(body.updates).trim() : (prev.updates || ''),
     status: status,
     createdAt: prev.createdAt,
     updatedAt: new Date().toISOString(),

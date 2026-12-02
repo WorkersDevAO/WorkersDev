@@ -212,11 +212,14 @@ Auto-seeds Google + Microsoft list on first empty load.
 
 ### 8.2 `websites`
 ```js
-{ id, name, domain, cloudflareAccountId, githubAccountId, cloudinaryAccountId,
-  notes, status: "active"|"paused"|"archived", createdAt, updatedAt }
+{ id, name, domain,
+  cloudflareAccountId, githubAccountId, cloudinaryAccountId, grokAccountId,
+  notes, updates, status: "active"|"paused"|"archived",
+  createdAt, updatedAt }
 ```
 Endpoints: `GET/POST/PUT/DELETE /websites`  
-`GET` enriches with linked account emails.
+`GET` enriches with linked account emails (`cloudflareEmail`, `githubEmail`, `cloudinaryEmail`, `grokEmail`).  
+`updates` = pending work / what the site still needs. `grokAccountId` links to `grok_accounts`.
 
 ### 8.3 `pending_clients`
 ```js

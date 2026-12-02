@@ -1027,7 +1027,9 @@
       list = list.filter(function (w) {
         return (w.name || '').toLowerCase().indexOf(q) !== -1
           || (w.domain || '').toLowerCase().indexOf(q) !== -1
-          || (w.notes || '').toLowerCase().indexOf(q) !== -1;
+          || (w.notes || '').toLowerCase().indexOf(q) !== -1
+          || (w.updates || '').toLowerCase().indexOf(q) !== -1
+          || (w.grokEmail || '').toLowerCase().indexOf(q) !== -1;
       });
     }
     return list;
@@ -1050,6 +1052,20 @@
     fill('wfCloudflare', 'cloudflare');
     fill('wfGithub', 'github');
     fill('wfCloudinary', 'cloudinary');
+
+    // Grok accounts live in a separate list
+    const grokSel = document.getElementById('wfGrok');
+    if (grokSel) {
+      const current = grokSel.value;
+      grokSel.innerHTML = '<option value="">—</option>';
+      (grokCache || []).forEach(function (a) {
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.email + (a.label ? ' (' + a.label + ')' : '');
+        grokSel.appendChild(opt);
+      });
+      if (current) grokSel.value = current;
+    }
   }
 
   function renderWebsites() {
@@ -1082,6 +1098,10 @@
           '<span>GH: ' + escapeHtml(w.githubEmail || '—') + '</span>' +
           '<span>Cloudinary: ' + escapeHtml(w.cloudinaryEmail || '—') + '</span>' +
         '</div>' +
+        '<div class="client-row">' +
+          '<span>Grok: ' + escapeHtml(w.grokEmail || '—') + '</span>' +
+        '</div>' +
+        (w.updates ? '<div class="client-row"><span><strong>Updates:</strong> ' + escapeHtml(w.updates) + '</span></div>' : '') +
         (w.notes ? '<div class="client-row"><span>' + escapeHtml(w.notes) + '</span></div>' : '') +
         '<div class="client-actions">' +
           '<button type="button" class="admin-btn admin-btn--sm btn-edit-website" data-id="' + escapeHtml(w.id) + '">Editar</button>' +
@@ -1096,6 +1116,10 @@
       if (!accountsCache.length) {
         const acc = await api('/accounts', { headers: authHeaders() });
         accountsCache = acc.accounts || [];
+      }
+      if (!grokCache.length) {
+        const gk = await api('/grok_accounts', { headers: authHeaders() });
+        grokCache = gk.accounts || [];
       }
       const data = await api('/websites', { headers: authHeaders() });
       websitesCache = data.websites || [];
@@ -1115,7 +1139,9 @@
     document.getElementById('wfCloudflare').value = website && website.cloudflareAccountId ? website.cloudflareAccountId : '';
     document.getElementById('wfGithub').value = website && website.githubAccountId ? website.githubAccountId : '';
     document.getElementById('wfCloudinary').value = website && website.cloudinaryAccountId ? website.cloudinaryAccountId : '';
+    document.getElementById('wfGrok').value = website && website.grokAccountId ? website.grokAccountId : '';
     document.getElementById('wfStatus').value = website ? website.status : 'active';
+    document.getElementById('wfUpdates').value = website ? (website.updates || '') : '';
     document.getElementById('wfNotes').value = website ? (website.notes || '') : '';
     openFormPanel(document.getElementById('websiteFormPanel'));
   }
@@ -1136,7 +1162,9 @@
       cloudflareAccountId: document.getElementById('wfCloudflare').value || null,
       githubAccountId: document.getElementById('wfGithub').value || null,
       cloudinaryAccountId: document.getElementById('wfCloudinary').value || null,
+      grokAccountId: document.getElementById('wfGrok').value || null,
       status: document.getElementById('wfStatus').value,
+      updates: document.getElementById('wfUpdates').value.trim(),
       notes: document.getElementById('wfNotes').value.trim(),
     };
     try {
@@ -1177,9 +1205,9 @@
   });
 
   document.getElementById('btnExportWebsites').addEventListener('click', function () {
-    const rows = [['Nome', 'Domínio', 'Cloudflare', 'GitHub', 'Cloudinary', 'Estado', 'Notas']];
+    const rows = [['Nome', 'Domínio', 'Cloudflare', 'GitHub', 'Cloudinary', 'Grok', 'Estado', 'Updates', 'Notas']];
     filteredWebsites().forEach(function (w) {
-      rows.push([w.name, w.domain, w.cloudflareEmail, w.githubEmail, w.cloudinaryEmail, w.status, w.notes]);
+      rows.push([w.name, w.domain, w.cloudflareEmail, w.githubEmail, w.cloudinaryEmail, w.grokEmail, w.status, w.updates, w.notes]);
     });
     downloadCsv('websites-workersdev.csv', rows);
   });
