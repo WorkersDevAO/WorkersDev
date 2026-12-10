@@ -587,8 +587,8 @@
         .catch(function () {
           if (formError) {
             formError.textContent = currentLang === 'en'
-              ? 'Could not send. Try again or WhatsApp +244 943 278 361.'
-              : 'Não foi possível enviar. Tente de novo ou WhatsApp +244 943 278 361.';
+              ? 'Could not send. Try again or email workersdevao@gmail.com.'
+              : 'Não foi possível enviar. Tente de novo ou envie e-mail para workersdevao@gmail.com.';
             formError.classList.remove('hidden');
           }
           if (submitBtn) {
