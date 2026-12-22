@@ -12,10 +12,9 @@ id = "635d03909a9e41219cf309b7814e42c0"
 # then put the database_id below and run:
 #   npx wrangler d1 migrations apply workersdev-db --remote
 [[d1_databases]]
-binding = "DB"
+binding = "workersdev_db"
 database_name = "workersdev-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
-migrations_dir = "migrations"
+database_id = "8126a2b9-3d91-48f0-85a0-9b185eb9c321"
 
 # Secrets (set via CLI, never commit):
 #   npx wrangler secret put ADMIN_PASSWORD
