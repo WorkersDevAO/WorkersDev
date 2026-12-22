@@ -14,7 +14,7 @@ id = "635d03909a9e41219cf309b7814e42c0"
 [[d1_databases]]
 binding = "workersdev_db"
 database_name = "workersdev-db"
-database_id = "8126a2b9-3d91-48f0-85a0-9b185eb9c321"
+database_id = "3dda04fe-7c76-4315-9af0-65b7ccfb0638"
 
 # Secrets (set via CLI, never commit):
 #   npx wrangler secret put ADMIN_PASSWORD
