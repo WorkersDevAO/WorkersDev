@@ -1,20 +1,15 @@
 /**
- * Workers Dev — Contact API + Clients / Subscriptions
+ * Workers Dev — Contact API + Clients / Subscriptions / Accounts / Websites
+ * Storage: D1 (primary). KV kept only for one-shot migration.
  *
- * POST /              → public contact form (save to KV + email via Resend)
- * GET  /leads         → admin list leads
- * DELETE /leads       → admin delete lead
+ * Public:
+ *   POST / | /contact
+ * Admin (X-Admin-Password):
+ *   leads, clients, clients/period, accounts, websites, pending_clients,
+ *   grok_accounts, seed, migrate/kv-to-d1, upload/sign
  *
- * GET  /clients       → list clients (+ computed overdue)
- * POST /clients       → create client + first period
- * PUT  /clients       → update client
- * DELETE /clients     → delete client
- * POST /clients/period→ create next period | mark paid | edit period
- *
- * Bindings:
- *   LEADS          — KV namespace
- *   ADMIN_PASSWORD — secret
- *   RESEND_API_KEY — secret (optional)
+ * Secrets: ADMIN_PASSWORD, RESEND_API_KEY,
+ *          CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
  */
 
 const CORS = {
@@ -23,23 +18,11 @@ const CORS = {
   'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Password',
 };
 
-const LEADS_KEY = 'leads';
-const CLIENTS_KEY = 'clients';
-const INVOICE_META_KEY = 'invoice_meta';
-const ACCOUNTS_KEY = 'accounts';
-const WEBSITES_KEY = 'websites';
-const PENDING_KEY = 'pending_clients';
-const GROK_ACCOUNTS_KEY = 'grok_accounts';
 const MAX_LEADS = 500;
-const MAX_CLIENTS = 200;
-const MAX_ACCOUNTS = 300;
-const MAX_WEBSITES = 300;
-const MAX_PENDING = 300;
-const MAX_GROK = 50;
-
-const ACCOUNT_TYPES = ['google', 'microsoft', 'github', 'cloudflare', 'cloudinary', 'facebook', 'instagram', 'x', 'other'];
+const ACCOUNT_TYPES_KNOWN = ['google', 'microsoft', 'github', 'cloudflare', 'cloudinary', 'facebook', 'instagram', 'x', 'other'];
 const PENDING_STATUSES = ['pending', 'contacted', 'proposal', 'won', 'lost'];
 const WEBSITE_STATUSES = ['active', 'paused', 'archived'];
+const PERIOD_STATUSES = ['pending', 'paid', 'cancelled'];
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -57,184 +40,136 @@ function checkAdmin(request, env) {
   return env.ADMIN_PASSWORD && pwd === env.ADMIN_PASSWORD;
 }
 
-/* ---------- Leads (unchanged) ---------- */
-
-async function readLeads(env) {
-  const raw = await env.LEADS.get(LEADS_KEY);
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-async function writeLeads(env, leads) {
-  await env.LEADS.put(LEADS_KEY, JSON.stringify(leads));
-}
-
-async function sendEmail(env, lead) {
-  if (!env.RESEND_API_KEY) return { sent: false, reason: 'no_key' };
-
-  const lines = [
-    `Nome: ${lead.name}`,
-    `E-mail: ${lead.email}`,
-    `Telefone: ${lead.phone || '—'}`,
-    `Negócio: ${lead.business || '—'}`,
-    `Localização: ${lead.location || '—'}`,
-    `Plano: ${lead.plan || '—'}`,
-    '',
-    lead.message || '(sem mensagem)',
-  ];
-
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: 'Bearer ' + env.RESEND_API_KEY,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from: 'Workers Dev <onboarding@resend.dev>',
-      to: ['workersdevao@gmail.com'],
-      subject: lead.subject || ('Workers Dev: contacto' + (lead.plan ? ' (' + lead.plan + ')' : '')),
-      text: lines.join('\n'),
-    }),
-  });
-
-  if (!res.ok) {
-    const err = await res.text().catch(() => '');
-    return { sent: false, reason: err || String(res.status) };
-  }
-  return { sent: true };
-}
-
-async function handleContact(request, env) {
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ ok: false, error: 'Invalid JSON' }, 400);
-  }
-
-  const name = String(body.name || '').trim();
-  const email = String(body.email || '').trim();
-  if (!name || !email) {
-    return json({ ok: false, error: 'Name and email required' }, 400);
-  }
-
-  const lead = {
-    id: uid(),
-    createdAt: new Date().toISOString(),
-    name,
-    email,
-    phone: String(body.phone || '').trim(),
-    business: String(body.business || '').trim(),
-    location: String(body.location || '').trim(),
-    plan: String(body.plan || '').trim(),
-    subject: String(body.subject || '').trim(),
-    message: String(body.message || '').trim(),
-  };
-
-  const leads = await readLeads(env);
-  leads.unshift(lead);
-  if (leads.length > MAX_LEADS) leads.length = MAX_LEADS;
-  await writeLeads(env, leads);
-
-  const mail = await sendEmail(env, lead).catch(function (e) {
-    return { sent: false, reason: String(e) };
-  });
-
-  return json({ ok: true, id: lead.id, email: mail });
-}
-
-async function handleListLeads(request, env) {
-  if (!checkAdmin(request, env)) {
-    return json({ ok: false, error: 'Unauthorized' }, 401);
-  }
-  const leads = await readLeads(env);
-  return json({ ok: true, leads: leads, total: leads.length });
-}
-
-async function handleDeleteLead(request, env) {
-  if (!checkAdmin(request, env)) {
-    return json({ ok: false, error: 'Unauthorized' }, 401);
-  }
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ ok: false, error: 'Invalid JSON' }, 400);
-  }
-  const id = String(body.id || '').trim();
-  if (!id) return json({ ok: false, error: 'id required' }, 400);
-
-  let leads = await readLeads(env);
-  const before = leads.length;
-  leads = leads.filter(function (l) { return l.id !== id; });
-  if (leads.length === before) {
-    return json({ ok: false, error: 'Not found' }, 404);
-  }
-  await writeLeads(env, leads);
-  return json({ ok: true, total: leads.length });
-}
-
-/* ---------- Clients / Subscriptions ---------- */
-
-async function readClients(env) {
-  const raw = await env.LEADS.get(CLIENTS_KEY);
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-async function writeClients(env, clients) {
-  await env.LEADS.put(CLIENTS_KEY, JSON.stringify(clients));
-}
-
-async function readInvoiceMeta(env) {
-  const raw = await env.LEADS.get(INVOICE_META_KEY);
-  if (!raw) return { lastInvoiceNumber: 1000 };
-  try {
-    const parsed = JSON.parse(raw);
-    return {
-      lastInvoiceNumber: typeof parsed.lastInvoiceNumber === 'number'
-        ? parsed.lastInvoiceNumber
-        : 1000,
-    };
-  } catch {
-    return { lastInvoiceNumber: 1000 };
-  }
-}
-
-async function writeInvoiceMeta(env, meta) {
-  await env.LEADS.put(INVOICE_META_KEY, JSON.stringify(meta));
-}
-
-/** Add one calendar month, preserving day-of-month when possible */
-function addOneMonth(isoDate) {
-  const d = new Date(isoDate + 'T12:00:00Z');
-  const day = d.getUTCDate();
-  d.setUTCMonth(d.getUTCMonth() + 1);
-  // Handle month overflow (e.g. 31 Jan → 3 Mar) by clamping
-  if (d.getUTCDate() < day) {
-    d.setUTCDate(0); // last day of previous month
-  }
-  return d.toISOString().slice(0, 10);
-}
-
 function todayISO() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function addOneMonth(ymd) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  let nm = m + 1;
+  let ny = y;
+  if (nm > 12) { nm = 1; ny += 1; }
+  const lastDay = new Date(ny, nm, 0).getDate();
+  const nd = Math.min(d, lastDay);
+  return ny + '-' + String(nm).padStart(2, '0') + '-' + String(nd).padStart(2, '0');
+}
+
+/* ---------- row mappers (snake → camel) ---------- */
+
+function mapLead(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    createdAt: r.created_at,
+    name: r.name, email: r.email, phone: r.phone,
+    business: r.business, location: r.location, plan: r.plan,
+    subject: r.subject, message: r.message,
+  };
+}
+
+function mapAccount(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    type: r.type,
+    emailOrUsername: r.email_or_username,
+    password: r.password || '',
+    notes: r.notes || '',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function mapGrok(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    email: r.email,
+    password: r.password || '',
+    label: r.label || '',
+    notes: r.notes || '',
+    cooldownUntil: r.cooldown_until || null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function mapWebsite(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    name: r.name,
+    domain: r.domain || '',
+    cloudflareAccountId: r.cloudflare_account_id || null,
+    githubAccountId: r.github_account_id || null,
+    cloudinaryAccountId: r.cloudinary_account_id || null,
+    grokAccountId: r.grok_account_id || null,
+    notes: r.notes || '',
+    updates: r.updates || '',
+    status: r.status || 'active',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function mapClient(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    name: r.name,
+    website: r.website || '',
+    startDate: r.start_date,
+    monthlyAmount: Number(r.monthly_amount) || 0,
+    plan: r.plan || '',
+    contactName: r.contact_name || '',
+    phone: r.phone || '',
+    email: r.email || '',
+    address: r.address || '',
+    nif: r.nif || '',
+    notes: r.notes || '',
+    status: r.status || 'active',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    periods: [],
+  };
+}
+
+function mapPeriod(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    periodStart: r.period_start,
+    periodEnd: r.period_end,
+    amount: Number(r.amount) || 0,
+    status: r.status,
+    paidAt: r.paid_at || null,
+    invoiceNumber: r.invoice_number != null ? Number(r.invoice_number) : null,
+    note: r.note || '',
+    pdfUrl: r.pdf_url || null,
+    pdfName: r.pdf_name || null,
+    createdAt: r.created_at,
+  };
+}
+
+function mapPending(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    name: r.name,
+    contactName: r.contact_name || '',
+    phone: r.phone || '',
+    instagram: r.instagram || '',
+    facebook: r.facebook || '',
+    notes: r.notes || '',
+    status: r.status || 'pending',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
 function computePeriodStatus(period) {
   if (period.status === 'paid' || period.status === 'cancelled') return period.status;
-  const today = todayISO();
-  if (period.periodEnd < today) return 'overdue';
+  if (period.periodEnd < todayISO()) return 'overdue';
   return 'pending';
 }
 
@@ -247,253 +182,344 @@ function enrichClient(client) {
   const nextDue = pending.length
     ? pending.slice().sort(function (a, b) { return a.periodEnd.localeCompare(b.periodEnd); })[0]
     : null;
+  return Object.assign({}, client, { periods: periods, overdueCount: overdueCount, nextDue: nextDue });
+}
 
-  return Object.assign({}, client, {
-    periods: periods,
-    overdueCount: overdueCount,
-    nextDue: nextDue,
-  });
+/* ---------- meta / invoice numbers ---------- */
+
+async function getMeta(env, key) {
+  const row = await env.DB.prepare('SELECT value FROM meta WHERE key = ?').bind(key).first();
+  return row ? row.value : null;
+}
+
+async function setMeta(env, key, value) {
+  await env.DB.prepare(
+    'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).bind(key, String(value)).run();
 }
 
 async function nextInvoiceNumber(env) {
-  const meta = await readInvoiceMeta(env);
-  const next = meta.lastInvoiceNumber + 1;
-  await writeInvoiceMeta(env, { lastInvoiceNumber: next });
+  const raw = await getMeta(env, 'lastInvoiceNumber');
+  let last = raw != null ? Number(raw) : 1000;
+  if (!Number.isFinite(last) || last < 1000) last = 1000;
+  const next = last + 1;
+  await setMeta(env, 'lastInvoiceNumber', next);
   return next;
 }
 
-async function handleListClients(request, env) {
-  if (!checkAdmin(request, env)) {
-    return json({ ok: false, error: 'Unauthorized' }, 401);
+/* ---------- Leads ---------- */
+
+async function handleContact(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
+
+  const name = String(body.name || '').trim();
+  const email = String(body.email || '').trim();
+  if (!name || !email) return json({ ok: false, error: 'name and email required' }, 400);
+
+  const lead = {
+    id: uid(),
+    created_at: new Date().toISOString(),
+    name, email,
+    phone: String(body.phone || '').trim(),
+    business: String(body.business || '').trim(),
+    location: String(body.location || '').trim(),
+    plan: String(body.plan || '').trim(),
+    subject: String(body.subject || '').trim(),
+    message: String(body.message || '').trim(),
+  };
+
+  await env.DB.prepare(
+    `INSERT INTO leads (id, created_at, name, email, phone, business, location, plan, subject, message)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    lead.id, lead.created_at, lead.name, lead.email, lead.phone,
+    lead.business, lead.location, lead.plan, lead.subject, lead.message
+  ).run();
+
+  // Soft cap
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM leads').first();
+  if (cnt && cnt.c > MAX_LEADS) {
+    await env.DB.prepare(
+      `DELETE FROM leads WHERE id IN (
+        SELECT id FROM leads ORDER BY created_at ASC LIMIT ?
+      )`
+    ).bind(cnt.c - MAX_LEADS).run();
   }
-  const clients = await readClients(env);
-  const enriched = clients.map(enrichClient);
+
+  let emailResult = { sent: false, reason: 'no_key' };
+  if (env.RESEND_API_KEY) {
+    try {
+      const lines = [
+        'Nome: ' + lead.name,
+        'E-mail: ' + lead.email,
+        'Telefone: ' + (lead.phone || '—'),
+        'Negócio: ' + (lead.business || '—'),
+        'Localização: ' + (lead.location || '—'),
+        'Plano: ' + (lead.plan || '—'),
+        '',
+        lead.message || '(sem mensagem)',
+      ];
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + env.RESEND_API_KEY,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: 'Workers Dev <onboarding@resend.dev>',
+          to: ['workersdevao@gmail.com'],
+          subject: lead.subject || ('Workers Dev: contacto' + (lead.plan ? ' (' + lead.plan + ')' : '')),
+          text: lines.join('\\n'),
+        }),
+      });
+      emailResult = res.ok ? { sent: true } : { sent: false, reason: await res.text().catch(function () { return String(res.status); }) };
+    } catch (e) {
+      emailResult = { sent: false, reason: String(e.message || e) };
+    }
+  }
+
+  return json({ ok: true, id: lead.id, email: emailResult });
+}
+
+async function handleListLeads(request, env) {
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
+  const { results } = await env.DB.prepare('SELECT * FROM leads ORDER BY created_at DESC').all();
+  const leads = (results || []).map(mapLead);
+  return json({ ok: true, leads: leads, total: leads.length });
+}
+
+async function handleDeleteLead(request, env) {
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
+  const id = String(body.id || '').trim();
+  if (!id) return json({ ok: false, error: 'id required' }, 400);
+  const r = await env.DB.prepare('DELETE FROM leads WHERE id = ?').bind(id).run();
+  if (!r.meta || r.meta.changes === 0) return json({ ok: false, error: 'Not found' }, 404);
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM leads').first();
+  return json({ ok: true, total: cnt ? cnt.c : 0 });
+}
+
+/* ---------- Clients + periods ---------- */
+
+async function loadClientWithPeriods(env, clientId) {
+  const row = await env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(clientId).first();
+  if (!row) return null;
+  const client = mapClient(row);
+  const { results } = await env.DB.prepare(
+    'SELECT * FROM payment_periods WHERE client_id = ? ORDER BY period_end DESC'
+  ).bind(clientId).all();
+  client.periods = (results || []).map(mapPeriod);
+  return client;
+}
+
+async function loadAllClients(env) {
+  const { results } = await env.DB.prepare('SELECT * FROM clients ORDER BY created_at DESC').all();
+  const clients = (results || []).map(mapClient);
+  if (!clients.length) return [];
+  const { results: periods } = await env.DB.prepare('SELECT * FROM payment_periods').all();
+  const byClient = {};
+  (periods || []).forEach(function (p) {
+    if (!byClient[p.client_id]) byClient[p.client_id] = [];
+    byClient[p.client_id].push(mapPeriod(p));
+  });
+  clients.forEach(function (c) {
+    c.periods = byClient[c.id] || [];
+  });
+  return clients;
+}
+
+function buildSummary(enriched) {
+  const today = todayISO();
+  const thisMonth = today.slice(0, 7);
+  const thisYear = today.slice(0, 4);
+
   const summary = {
     total: enriched.length,
     active: enriched.filter(function (c) { return c.status === 'active'; }).length,
-    overdue: enriched.reduce(function (n, c) { return n + c.overdueCount; }, 0),
+    overdue: enriched.reduce(function (n, c) { return n + (c.overdueCount || 0); }, 0),
     expectedThisMonth: 0,
+    confirmedThisMonth: 0,
+    expectedThisYear: 0,
+    confirmedThisYear: 0,
   };
-  const today = todayISO();
-  const thisMonth = today.slice(0, 7);
+
   enriched.forEach(function (c) {
+    if (c.status === 'active') {
+      summary.expectedThisYear += (Number(c.monthlyAmount) || 0) * 12;
+    }
     (c.periods || []).forEach(function (p) {
-      if ((p.status === 'pending' || p.status === 'overdue') && p.periodEnd.slice(0, 7) === thisMonth) {
+      const endMonth = (p.periodEnd || '').slice(0, 7);
+      const paidRef = (p.paidAt || p.periodEnd || '').slice(0, 10);
+      const paidMonth = paidRef.slice(0, 7);
+      const paidYear = paidRef.slice(0, 4);
+
+      if ((p.status === 'pending' || p.status === 'overdue') && endMonth === thisMonth) {
         summary.expectedThisMonth += Number(p.amount) || 0;
+      }
+      if (p.status === 'paid' && paidMonth === thisMonth) {
+        summary.confirmedThisMonth += Number(p.amount) || 0;
+      }
+      if (p.status === 'paid' && paidYear === thisYear) {
+        summary.confirmedThisYear += Number(p.amount) || 0;
       }
     });
   });
-  return json({ ok: true, clients: enriched, summary: summary });
+
+  return summary;
+}
+
+async function handleListClients(request, env) {
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
+  const clients = await loadAllClients(env);
+  const enriched = clients.map(enrichClient);
+  return json({ ok: true, clients: enriched, summary: buildSummary(enriched) });
 }
 
 async function handleCreateClient(request, env) {
-  if (!checkAdmin(request, env)) {
-    return json({ ok: false, error: 'Unauthorized' }, 401);
-  }
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ ok: false, error: 'Invalid JSON' }, 400);
-  }
+  try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
 
   const name = String(body.name || '').trim();
-  const website = String(body.website || '').trim();
   const startDate = String(body.startDate || '').trim();
   const monthlyAmount = Number(body.monthlyAmount);
   if (!name || !startDate || !monthlyAmount || monthlyAmount <= 0) {
     return json({ ok: false, error: 'name, startDate and monthlyAmount required' }, 400);
   }
 
+  const now = new Date().toISOString();
+  const id = uid();
   const periodEnd = addOneMonth(startDate);
   const inv = await nextInvoiceNumber(env);
+  const periodId = uid();
 
-  const period = {
-    id: uid(),
-    periodStart: startDate,
-    periodEnd: periodEnd,
-    amount: monthlyAmount,
-    status: 'pending',
-    paidAt: null,
-    invoiceNumber: inv,
-    note: '',
-    createdAt: new Date().toISOString(),
-  };
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO clients (id, name, website, start_date, monthly_amount, plan, contact_name, phone, email, address, nif, notes, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+    ).bind(
+      id, name, String(body.website || '').trim(), startDate, monthlyAmount,
+      String(body.plan || '').trim(), String(body.contactName || '').trim(),
+      String(body.phone || '').trim(), String(body.email || '').trim(),
+      String(body.address || '').trim(), String(body.nif || '').trim(),
+      String(body.notes || '').trim(), now, now
+    ),
+    env.DB.prepare(
+      `INSERT INTO payment_periods (id, client_id, period_start, period_end, amount, status, paid_at, invoice_number, note, pdf_url, pdf_name, created_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, '', NULL, NULL, ?)`
+    ).bind(periodId, id, startDate, periodEnd, monthlyAmount, inv, now),
+  ]);
 
-  const client = {
-    id: uid(),
-    name: name,
-    website: website,
-    startDate: startDate,
-    monthlyAmount: monthlyAmount,
-    plan: String(body.plan || '').trim(),
-    contactName: String(body.contactName || '').trim(),
-    phone: String(body.phone || '').trim(),
-    email: String(body.email || '').trim(),
-    address: String(body.address || '').trim(),
-    nif: String(body.nif || '').trim(),
-    notes: String(body.notes || '').trim(),
-    status: body.status === 'paused' || body.status === 'ended' ? body.status : 'active',
-    periods: [period],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
-
-  const clients = await readClients(env);
-  if (clients.length >= MAX_CLIENTS) {
-    return json({ ok: false, error: 'Max clients reached' }, 400);
-  }
-  clients.unshift(client);
-  await writeClients(env, clients);
-
+  const client = await loadClientWithPeriods(env, id);
   return json({ ok: true, client: enrichClient(client) });
 }
 
 async function handleUpdateClient(request, env) {
-  if (!checkAdmin(request, env)) {
-    return json({ ok: false, error: 'Unauthorized' }, 401);
-  }
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ ok: false, error: 'Invalid JSON' }, 400);
-  }
+  try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
   const id = String(body.id || '').trim();
   if (!id) return json({ ok: false, error: 'id required' }, 400);
 
-  const clients = await readClients(env);
-  const idx = clients.findIndex(function (c) { return c.id === id; });
-  if (idx === -1) return json({ ok: false, error: 'Not found' }, 404);
+  const existing = await env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(id).first();
+  if (!existing) return json({ ok: false, error: 'Not found' }, 404);
 
-  const existing = clients[idx];
-  const updated = Object.assign({}, existing, {
-    name: body.name !== undefined ? String(body.name).trim() : existing.name,
-    website: body.website !== undefined ? String(body.website).trim() : existing.website,
-    startDate: body.startDate !== undefined ? String(body.startDate).trim() : existing.startDate,
-    monthlyAmount: body.monthlyAmount !== undefined ? Number(body.monthlyAmount) : existing.monthlyAmount,
-    plan: body.plan !== undefined ? String(body.plan).trim() : existing.plan,
-    contactName: body.contactName !== undefined ? String(body.contactName).trim() : existing.contactName,
-    phone: body.phone !== undefined ? String(body.phone).trim() : existing.phone,
-    email: body.email !== undefined ? String(body.email).trim() : existing.email,
-    address: body.address !== undefined ? String(body.address).trim() : existing.address,
-    nif: body.nif !== undefined ? String(body.nif).trim() : existing.nif,
-    notes: body.notes !== undefined ? String(body.notes).trim() : existing.notes,
-    status: body.status === 'paused' || body.status === 'ended' || body.status === 'active'
-      ? body.status
-      : existing.status,
-    updatedAt: new Date().toISOString(),
-  });
+  const name = body.name !== undefined ? String(body.name).trim() : existing.name;
+  const website = body.website !== undefined ? String(body.website).trim() : (existing.website || '');
+  const startDate = body.startDate !== undefined ? String(body.startDate).trim() : existing.start_date;
+  const monthlyAmount = body.monthlyAmount !== undefined ? Number(body.monthlyAmount) : Number(existing.monthly_amount);
+  const plan = body.plan !== undefined ? String(body.plan).trim() : (existing.plan || '');
+  const contactName = body.contactName !== undefined ? String(body.contactName).trim() : (existing.contact_name || '');
+  const phone = body.phone !== undefined ? String(body.phone).trim() : (existing.phone || '');
+  const email = body.email !== undefined ? String(body.email).trim() : (existing.email || '');
+  const address = body.address !== undefined ? String(body.address).trim() : (existing.address || '');
+  const nif = body.nif !== undefined ? String(body.nif).trim() : (existing.nif || '');
+  const notes = body.notes !== undefined ? String(body.notes).trim() : (existing.notes || '');
+  const status = body.status === 'active' || body.status === 'paused' || body.status === 'ended'
+    ? body.status : existing.status;
+  const now = new Date().toISOString();
 
-  // Amount change only affects future periods (not already created ones)
-  clients[idx] = updated;
-  await writeClients(env, clients);
-  return json({ ok: true, client: enrichClient(updated) });
+  await env.DB.prepare(
+    `UPDATE clients SET name=?, website=?, start_date=?, monthly_amount=?, plan=?, contact_name=?, phone=?, email=?, address=?, nif=?, notes=?, status=?, updated_at=? WHERE id=?`
+  ).bind(name, website, startDate, monthlyAmount, plan, contactName, phone, email, address, nif, notes, status, now, id).run();
+
+  const client = await loadClientWithPeriods(env, id);
+  return json({ ok: true, client: enrichClient(client) });
 }
 
 async function handleDeleteClient(request, env) {
-  if (!checkAdmin(request, env)) {
-    return json({ ok: false, error: 'Unauthorized' }, 401);
-  }
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ ok: false, error: 'Invalid JSON' }, 400);
-  }
+  try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
   const id = String(body.id || '').trim();
   if (!id) return json({ ok: false, error: 'id required' }, 400);
 
-  let clients = await readClients(env);
-  const before = clients.length;
-  clients = clients.filter(function (c) { return c.id !== id; });
-  if (clients.length === before) {
-    return json({ ok: false, error: 'Not found' }, 404);
-  }
-  await writeClients(env, clients);
-  return json({ ok: true, total: clients.length });
+  await env.DB.prepare('DELETE FROM payment_periods WHERE client_id = ?').bind(id).run();
+  const r = await env.DB.prepare('DELETE FROM clients WHERE id = ?').bind(id).run();
+  if (!r.meta || r.meta.changes === 0) return json({ ok: false, error: 'Not found' }, 404);
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM clients').first();
+  return json({ ok: true, total: cnt ? cnt.c : 0 });
 }
 
-/**
- * Body actions:
- *   { action: "next", clientId }                     → generate next period
- *   { action: "mark_paid", clientId, periodId }      → mark paid
- *   { action: "edit", clientId, periodId, ...fields} → edit period
- *   { action: "add", clientId, periodStart, periodEnd, amount, note? } → manual period
- */
 async function handlePeriod(request, env) {
-  if (!checkAdmin(request, env)) {
-    return json({ ok: false, error: 'Unauthorized' }, 401);
-  }
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ ok: false, error: 'Invalid JSON' }, 400);
-  }
+  try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
 
   const action = String(body.action || '').trim();
   const clientId = String(body.clientId || '').trim();
-  if (!action || !clientId) {
-    return json({ ok: false, error: 'action and clientId required' }, 400);
-  }
+  if (!action || !clientId) return json({ ok: false, error: 'action and clientId required' }, 400);
 
-  const clients = await readClients(env);
-  const idx = clients.findIndex(function (c) { return c.id === clientId; });
-  if (idx === -1) return json({ ok: false, error: 'Client not found' }, 404);
-
-  const client = clients[idx];
-  const periods = Array.isArray(client.periods) ? client.periods.slice() : [];
+  const clientRow = await env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(clientId).first();
+  if (!clientRow) return json({ ok: false, error: 'Client not found' }, 404);
+  const now = new Date().toISOString();
 
   if (action === 'next') {
-    let lastEnd = client.startDate;
-    if (periods.length) {
-      const sorted = periods.slice().sort(function (a, b) {
-        return a.periodEnd.localeCompare(b.periodEnd);
-      });
-      lastEnd = sorted[sorted.length - 1].periodEnd;
-    }
-    const periodStart = lastEnd;
+    const last = await env.DB.prepare(
+      'SELECT period_end FROM payment_periods WHERE client_id = ? ORDER BY period_end DESC LIMIT 1'
+    ).bind(clientId).first();
+    const periodStart = last ? last.period_end : clientRow.start_date;
     const periodEnd = addOneMonth(periodStart);
     const inv = await nextInvoiceNumber(env);
-    const period = {
-      id: uid(),
-      periodStart: periodStart,
-      periodEnd: periodEnd,
-      amount: Number(client.monthlyAmount) || 0,
-      status: 'pending',
-      paidAt: null,
-      invoiceNumber: inv,
-      note: '',
-      createdAt: new Date().toISOString(),
-    };
-    periods.push(period);
+    const periodId = uid();
+    const amount = Number(clientRow.monthly_amount) || 0;
+    await env.DB.prepare(
+      `INSERT INTO payment_periods (id, client_id, period_start, period_end, amount, status, paid_at, invoice_number, note, pdf_url, pdf_name, created_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, '', NULL, NULL, ?)`
+    ).bind(periodId, clientId, periodStart, periodEnd, amount, inv, now).run();
   } else if (action === 'mark_paid') {
     const periodId = String(body.periodId || '').trim();
     if (!periodId) return json({ ok: false, error: 'periodId required' }, 400);
-    const pIdx = periods.findIndex(function (p) { return p.id === periodId; });
-    if (pIdx === -1) return json({ ok: false, error: 'Period not found' }, 404);
-    periods[pIdx] = Object.assign({}, periods[pIdx], {
-      status: 'paid',
-      paidAt: new Date().toISOString(),
-    });
+    const r = await env.DB.prepare(
+      `UPDATE payment_periods SET status='paid', paid_at=? WHERE id=? AND client_id=?`
+    ).bind(now, periodId, clientId).run();
+    if (!r.meta || r.meta.changes === 0) return json({ ok: false, error: 'Period not found' }, 404);
   } else if (action === 'edit') {
     const periodId = String(body.periodId || '').trim();
     if (!periodId) return json({ ok: false, error: 'periodId required' }, 400);
-    const pIdx = periods.findIndex(function (p) { return p.id === periodId; });
-    if (pIdx === -1) return json({ ok: false, error: 'Period not found' }, 404);
-    const p = periods[pIdx];
-    periods[pIdx] = Object.assign({}, p, {
-      periodStart: body.periodStart !== undefined ? String(body.periodStart).trim() : p.periodStart,
-      periodEnd: body.periodEnd !== undefined ? String(body.periodEnd).trim() : p.periodEnd,
-      amount: body.amount !== undefined ? Number(body.amount) : p.amount,
-      status: body.status === 'pending' || body.status === 'paid' || body.status === 'cancelled'
-        ? body.status
-        : p.status,
-      paidAt: body.status === 'paid' ? (p.paidAt || new Date().toISOString()) : (body.status === 'pending' || body.status === 'cancelled' ? null : p.paidAt),
-      note: body.note !== undefined ? String(body.note).trim() : p.note,
-      invoiceNumber: body.invoiceNumber !== undefined ? Number(body.invoiceNumber) : p.invoiceNumber,
-    });
+    const p = await env.DB.prepare(
+      'SELECT * FROM payment_periods WHERE id = ? AND client_id = ?'
+    ).bind(periodId, clientId).first();
+    if (!p) return json({ ok: false, error: 'Period not found' }, 404);
+
+    const periodStart = body.periodStart !== undefined ? String(body.periodStart).trim() : p.period_start;
+    const periodEnd = body.periodEnd !== undefined ? String(body.periodEnd).trim() : p.period_end;
+    const amount = body.amount !== undefined ? Number(body.amount) : Number(p.amount);
+    let status = p.status;
+    if (body.status === 'pending' || body.status === 'paid' || body.status === 'cancelled') status = body.status;
+    let paidAt = p.paid_at;
+    if (status === 'paid') paidAt = body.paidAt ? String(body.paidAt) : (p.paid_at || now);
+    if (status === 'pending' || status === 'cancelled') paidAt = null;
+    const note = body.note !== undefined ? String(body.note).trim() : (p.note || '');
+    const invoiceNumber = body.invoiceNumber !== undefined ? Number(body.invoiceNumber) : p.invoice_number;
+    const pdfUrl = body.pdfUrl !== undefined ? (body.pdfUrl ? String(body.pdfUrl).trim() : null) : p.pdf_url;
+    const pdfName = body.pdfName !== undefined ? (body.pdfName ? String(body.pdfName).trim() : null) : p.pdf_name;
+
+    await env.DB.prepare(
+      `UPDATE payment_periods SET period_start=?, period_end=?, amount=?, status=?, paid_at=?, invoice_number=?, note=?, pdf_url=?, pdf_name=? WHERE id=?`
+    ).bind(periodStart, periodEnd, amount, status, paidAt, invoiceNumber, note, pdfUrl, pdfName, periodId).run();
   } else if (action === 'add') {
     const periodStart = String(body.periodStart || '').trim();
     const periodEnd = String(body.periodEnd || '').trim();
@@ -501,219 +527,57 @@ async function handlePeriod(request, env) {
     if (!periodStart || !periodEnd || !amount) {
       return json({ ok: false, error: 'periodStart, periodEnd, amount required' }, 400);
     }
-    const inv = body.invoiceNumber != null
-      ? Number(body.invoiceNumber)
-      : await nextInvoiceNumber(env);
-    periods.push({
-      id: uid(),
-      periodStart: periodStart,
-      periodEnd: periodEnd,
-      amount: amount,
-      status: body.status === 'paid' ? 'paid' : 'pending',
-      paidAt: body.status === 'paid' ? new Date().toISOString() : null,
-      invoiceNumber: inv,
-      note: String(body.note || '').trim(),
-      createdAt: new Date().toISOString(),
-    });
+    const inv = body.invoiceNumber != null ? Number(body.invoiceNumber) : await nextInvoiceNumber(env);
+    const status = body.status === 'paid' ? 'paid' : (body.status === 'cancelled' ? 'cancelled' : 'pending');
+    const paidAt = status === 'paid' ? (body.paidAt ? String(body.paidAt) : now) : null;
+    const periodId = uid();
+    await env.DB.prepare(
+      `INSERT INTO payment_periods (id, client_id, period_start, period_end, amount, status, paid_at, invoice_number, note, pdf_url, pdf_name, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      periodId, clientId, periodStart, periodEnd, amount, status, paidAt, inv,
+      String(body.note || '').trim(),
+      body.pdfUrl ? String(body.pdfUrl).trim() : null,
+      body.pdfName ? String(body.pdfName).trim() : null,
+      now
+    ).run();
   } else {
     return json({ ok: false, error: 'Unknown action' }, 400);
   }
 
-  clients[idx] = Object.assign({}, client, {
-    periods: periods,
-    updatedAt: new Date().toISOString(),
-  });
-  await writeClients(env, clients);
-  return json({ ok: true, client: enrichClient(clients[idx]) });
+  await env.DB.prepare('UPDATE clients SET updated_at=? WHERE id=?').bind(now, clientId).run();
+  const client = await loadClientWithPeriods(env, clientId);
+  return json({ ok: true, client: enrichClient(client) });
 }
 
-/* ---------- Accounts / Websites / Pending ---------- */
-
-async function readJsonArray(env, key) {
-  const raw = await env.LEADS.get(key);
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-async function writeJsonArray(env, key, arr) {
-  await env.LEADS.put(key, JSON.stringify(arr));
-}
-
-function seedAccounts() {
-  const now = new Date().toISOString();
-  const rows = [
-    ['google', 'Servicaoa@gmail.com', 'EuSouNocastanho4$G'],
-    ['google', 'Restaurantaoa@gmail.com', 'EuSouJango4$G'],
-    ['google', 'Beautyaoa@gmail.com', 'EuSouAntbeleza4$G'],
-    ['google', 'storengola@gmail.com', 'EuSouRica2T'],
-    ['google', 'Gymngola@gmail.com', 'EuSouRica3T'],
-    ['google', 'Educationgola@gmail.com', 'EuSouRica4T'],
-    ['google', 'personalngola@gmail.com', 'EuSouBrisadomar4$G'],
-    ['google', 'barbeariajardineiro@gmail.com', 'EuSouJardineiro18'],
-    ['google', 'Inaciochrisss@gmail.com', 'EuSouGmail4$G'],
-    ['google', 'feelliketheman25@gmail.com', 'EuSintomeTheman25$G'],
-    ['google', 'dioboss15@gmail.com', 'lionel1999'],
-    ['google', 'Riquezadonzelas@gmail.com', 'EuSouRiquezaDonzelas12$J'],
-    ['google', 'INACIOISA126533@GMAIL.COM', 'EuSouRico2T'],
-    ['google', 'sintasericoloja@gmail.com', 'EuSouLojaRqz4$G'],
-    ['google', 'sintaserico@gmail.com', 'EuSintomeRico4$G'],
-    ['google', 'antilopesao@gmail.com', 'EuSouAntilopes4$G'],
-    ['google', 'workersdevao@gmail.com', 'EuSouWDA26826'],
-    ['google', 'riquezaxix@gmail.com', 'EuSouRico2T$'],
-    ['google', 'xeieloja@gmail.com', 'EuSouXstore26$G'],
-    ['google', 'Riquezamercadoria@gmail.com', 'EuSouMercadoria4$G'],
-    ['google', 'Antilopeshomem@gmail.com', 'EuSouAnthomem4$G'],
-    ['microsoft', 'lionelmuginga@hotmail.com', 'EuSouLionel25$G'],
-  ];
-  return rows.map(function (r) {
-    return {
-      id: uid(),
-      type: r[0],
-      emailOrUsername: r[1],
-      password: r[2],
-      notes: '',
-      createdAt: now,
-      updatedAt: now,
-    };
-  });
-}
-
-function seedPending() {
-  const now = new Date().toISOString();
-  const names = [
-    'f16 restaurant and bar',
-    'Eldo carmo barbershop',
-    'Rs talentos',
-    'Royal fitness',
-    'colégio brilhantes',
-    'rossana_parfum',
-    'Mira joias e Acessórios',
-    'bizup ao',
-    'Asseio limpeza',
-    'NKEMBU Barbershop',
-    'naravazz_diversos',
-    'Rs atelier',
-    'gmcs atelier',
-    'coach wilson',
-    'academia semente',
-    'claudia cabeleireiro',
-    'Mundo Da Elly2',
-    'Elisangela cosméticos (fb)',
-    'Imperatriz Perfumaria e Cosméticos',
-    'Isabel do divinal - 927 755 425',
-    'Aercio carlos (REPRESENT YOUR CULTURE)- 931 930 327',
-    'Loja perto do banco',
-    'Jovem (moça) das roupas',
-    'Sport Fernandes',
-    'Clothing store in front of canal dos frescos',
-    'IAN Farmácia ( 924 713 743)',
-    'VipTex Comercio e Industria',
-    'Outlier Store',
-    'Hotel Bago Vermelho',
-    'centro cultural paz flor',
-    'minitonsoficial',
-    'CENTRO MÉDICO GRACELAND E FILHOS',
-    'trading constraints',
-    'De Mineral Barbeiro Mágico',
-    'Fazenda AMAS',
-  ];
-  return names.map(function (name) {
-    return {
-      id: uid(),
-      name: name,
-      contactName: '',
-      phone: '',
-      instagram: '',
-      facebook: '',
-      notes: '',
-      status: 'pending',
-      createdAt: now,
-      updatedAt: now,
-    };
-  });
-}
-
-async function ensureSeed(env) {
-  const accounts = await readJsonArray(env, ACCOUNTS_KEY);
-  const pending = await readJsonArray(env, PENDING_KEY);
-  let seededAccounts = 0;
-  let seededPending = 0;
-
-  if (accounts.length === 0) {
-    const seed = seedAccounts();
-    await writeJsonArray(env, ACCOUNTS_KEY, seed);
-    seededAccounts = seed.length;
-  }
-
-  if (pending.length === 0) {
-    const seed = seedPending();
-    await writeJsonArray(env, PENDING_KEY, seed);
-    seededPending = seed.length;
-  }
-
-  return { seededAccounts, seededPending };
-}
-
-async function handleSeed(request, env) {
-  if (!checkAdmin(request, env)) {
-    return json({ ok: false, error: 'Unauthorized' }, 401);
-  }
-
-  const accounts = await readJsonArray(env, ACCOUNTS_KEY);
-  const pending = await readJsonArray(env, PENDING_KEY);
-  const existingEmails = {};
-  accounts.forEach(function (a) {
-    existingEmails[String(a.emailOrUsername || '').toLowerCase()] = true;
-  });
-  const existingNames = {};
-  pending.forEach(function (p) {
-    existingNames[String(p.name || '').toLowerCase()] = true;
-  });
-
-  let addedAccounts = 0;
-  const seedAcc = seedAccounts();
-  seedAcc.forEach(function (a) {
-    const key = String(a.emailOrUsername || '').toLowerCase();
-    if (!existingEmails[key]) {
-      accounts.push(a);
-      existingEmails[key] = true;
-      addedAccounts += 1;
-    }
-  });
-  if (addedAccounts) await writeJsonArray(env, ACCOUNTS_KEY, accounts);
-
-  let addedPending = 0;
-  const seedPen = seedPending();
-  seedPen.forEach(function (p) {
-    const key = String(p.name || '').toLowerCase();
-    if (!existingNames[key]) {
-      pending.push(p);
-      existingNames[key] = true;
-      addedPending += 1;
-    }
-  });
-  if (addedPending) await writeJsonArray(env, PENDING_KEY, pending);
-
-  return json({
-    ok: true,
-    addedAccounts: addedAccounts,
-    addedPending: addedPending,
-    totalAccounts: accounts.length,
-    totalPending: pending.length,
-  });
-}
-
-/* Accounts CRUD */
+/* ---------- Accounts ---------- */
 
 async function handleListAccounts(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
-  await ensureSeed(env);
-  const accounts = await readJsonArray(env, ACCOUNTS_KEY);
+  const { results } = await env.DB.prepare('SELECT * FROM accounts ORDER BY updated_at DESC').all();
+  const accounts = (results || []).map(mapAccount);
+
+  // Reverse link websites for CF / GH / Cloudinary
+  const { results: sites } = await env.DB.prepare(
+    'SELECT id, name, domain, cloudflare_account_id, github_account_id, cloudinary_account_id FROM websites'
+  ).all();
+  const siteList = sites || [];
+
+  accounts.forEach(function (a) {
+    a.linkedWebsites = [];
+    if (a.type === 'cloudflare' || a.type === 'github' || a.type === 'cloudinary') {
+      siteList.forEach(function (s) {
+        const match =
+          (a.type === 'cloudflare' && s.cloudflare_account_id === a.id) ||
+          (a.type === 'github' && s.github_account_id === a.id) ||
+          (a.type === 'cloudinary' && s.cloudinary_account_id === a.id);
+        if (match) {
+          a.linkedWebsites.push({ id: s.id, name: s.name, domain: s.domain || '' });
+        }
+      });
+    }
+  });
+
   return json({ ok: true, accounts: accounts, total: accounts.length });
 }
 
@@ -722,59 +586,47 @@ async function handleCreateAccount(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
 
-  const type = String(body.type || '').trim().toLowerCase();
+  let type = String(body.type || '').trim().toLowerCase();
   const emailOrUsername = String(body.emailOrUsername || '').trim();
-  if (!ACCOUNT_TYPES.includes(type) || !emailOrUsername) {
+  if (!type || !emailOrUsername) {
     return json({ ok: false, error: 'type and emailOrUsername required' }, 400);
   }
+  // free-text types allowed
+  if (!type) type = 'other';
 
   const now = new Date().toISOString();
-  const account = {
-    id: uid(),
-    type: type,
-    emailOrUsername: emailOrUsername,
-    password: String(body.password || ''),
-    notes: String(body.notes || '').trim(),
-    createdAt: now,
-    updatedAt: now,
-  };
+  const id = uid();
+  await env.DB.prepare(
+    `INSERT INTO accounts (id, type, email_or_username, password, notes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(id, type, emailOrUsername, String(body.password || ''), String(body.notes || '').trim(), now, now).run();
 
-  const accounts = await readJsonArray(env, ACCOUNTS_KEY);
-  accounts.unshift(account);
-  if (accounts.length > MAX_ACCOUNTS) accounts.length = MAX_ACCOUNTS;
-  await writeJsonArray(env, ACCOUNTS_KEY, accounts);
-  return json({ ok: true, account: account });
+  const row = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
+  return json({ ok: true, account: mapAccount(row) });
 }
 
 async function handleUpdateAccount(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
-
   const id = String(body.id || '').trim();
   if (!id) return json({ ok: false, error: 'id required' }, 400);
 
-  const accounts = await readJsonArray(env, ACCOUNTS_KEY);
-  const idx = accounts.findIndex(function (a) { return a.id === id; });
-  if (idx === -1) return json({ ok: false, error: 'Not found' }, 404);
+  const prev = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
+  if (!prev) return json({ ok: false, error: 'Not found' }, 404);
 
-  const prev = accounts[idx];
   const type = body.type !== undefined ? String(body.type).trim().toLowerCase() : prev.type;
-  if (body.type !== undefined && !ACCOUNT_TYPES.includes(type)) {
-    return json({ ok: false, error: 'invalid type' }, 400);
-  }
+  const emailOrUsername = body.emailOrUsername !== undefined ? String(body.emailOrUsername).trim() : prev.email_or_username;
+  const password = body.password !== undefined ? String(body.password) : (prev.password || '');
+  const notes = body.notes !== undefined ? String(body.notes).trim() : (prev.notes || '');
+  const now = new Date().toISOString();
 
-  accounts[idx] = {
-    id: prev.id,
-    type: type,
-    emailOrUsername: body.emailOrUsername !== undefined ? String(body.emailOrUsername).trim() : prev.emailOrUsername,
-    password: body.password !== undefined ? String(body.password) : prev.password,
-    notes: body.notes !== undefined ? String(body.notes).trim() : prev.notes,
-    createdAt: prev.createdAt,
-    updatedAt: new Date().toISOString(),
-  };
-  await writeJsonArray(env, ACCOUNTS_KEY, accounts);
-  return json({ ok: true, account: accounts[idx] });
+  await env.DB.prepare(
+    `UPDATE accounts SET type=?, email_or_username=?, password=?, notes=?, updated_at=? WHERE id=?`
+  ).bind(type, emailOrUsername, password, notes, now, id).run();
+
+  const row = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
+  return json({ ok: true, account: mapAccount(row) });
 }
 
 async function handleDeleteAccount(request, env) {
@@ -784,108 +636,85 @@ async function handleDeleteAccount(request, env) {
   const id = String(body.id || '').trim();
   if (!id) return json({ ok: false, error: 'id required' }, 400);
 
-  let accounts = await readJsonArray(env, ACCOUNTS_KEY);
-  const before = accounts.length;
-  accounts = accounts.filter(function (a) { return a.id !== id; });
-  if (accounts.length === before) return json({ ok: false, error: 'Not found' }, 404);
-  await writeJsonArray(env, ACCOUNTS_KEY, accounts);
+  const r = await env.DB.prepare('DELETE FROM accounts WHERE id = ?').bind(id).run();
+  if (!r.meta || r.meta.changes === 0) return json({ ok: false, error: 'Not found' }, 404);
 
   // Clear references from websites
-  let websites = await readJsonArray(env, WEBSITES_KEY);
-  let changed = false;
-  websites = websites.map(function (w) {
-    const next = Object.assign({}, w);
-    if (next.cloudflareAccountId === id) { next.cloudflareAccountId = null; changed = true; }
-    if (next.githubAccountId === id) { next.githubAccountId = null; changed = true; }
-    if (next.cloudinaryAccountId === id) { next.cloudinaryAccountId = null; changed = true; }
-    return next;
-  });
-  if (changed) await writeJsonArray(env, WEBSITES_KEY, websites);
+  await env.DB.batch([
+    env.DB.prepare('UPDATE websites SET cloudflare_account_id=NULL WHERE cloudflare_account_id=?').bind(id),
+    env.DB.prepare('UPDATE websites SET github_account_id=NULL WHERE github_account_id=?').bind(id),
+    env.DB.prepare('UPDATE websites SET cloudinary_account_id=NULL WHERE cloudinary_account_id=?').bind(id),
+  ]);
 
-  return json({ ok: true, total: accounts.length });
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM accounts').first();
+  return json({ ok: true, total: cnt ? cnt.c : 0 });
 }
 
-/* Grok accounts (free-tier cooldown tracking) */
+/* ---------- Grok accounts ---------- */
 
-function enrichGrokAccount(a) {
+function enrichGrok(a) {
   const now = Date.now();
-  const until = a.cooldownUntil ? new Date(a.cooldownUntil).getTime() : 0;
+  const until = a.cooldownUntil ? Date.parse(a.cooldownUntil) : 0;
   const onCooldown = until > now;
   return Object.assign({}, a, {
     onCooldown: onCooldown,
-    available: !onCooldown,
-    remainingMs: onCooldown ? until - now : 0,
+    cooldownRemainingMs: onCooldown ? until - now : 0,
   });
 }
 
 async function handleListGrok(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
-  const list = await readJsonArray(env, GROK_ACCOUNTS_KEY);
-  const enriched = list.map(enrichGrokAccount);
-  const available = enriched.filter(function (a) { return a.available; }).length;
-  const onCooldown = enriched.length - available;
-  return json({
-    ok: true,
-    accounts: enriched,
-    total: enriched.length,
-    summary: { available: available, onCooldown: onCooldown },
+  const { results } = await env.DB.prepare('SELECT * FROM grok_accounts ORDER BY created_at DESC').all();
+  const accounts = (results || []).map(mapGrok).map(enrichGrok);
+  accounts.sort(function (a, b) {
+    if (a.onCooldown !== b.onCooldown) return a.onCooldown ? 1 : -1;
+    if (a.onCooldown && b.onCooldown) return (Date.parse(a.cooldownUntil) || 0) - (Date.parse(b.cooldownUntil) || 0);
+    return 0;
   });
+  const summary = {
+    total: accounts.length,
+    available: accounts.filter(function (a) { return !a.onCooldown; }).length,
+    onCooldown: accounts.filter(function (a) { return a.onCooldown; }).length,
+  };
+  return json({ ok: true, accounts: accounts, summary: summary, total: accounts.length });
 }
 
 async function handleCreateGrok(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
-
-  const email = String(body.email || body.emailOrUsername || '').trim();
+  const email = String(body.email || '').trim();
   if (!email) return json({ ok: false, error: 'email required' }, 400);
-
   const now = new Date().toISOString();
-  const account = {
-    id: uid(),
-    email: email,
-    password: String(body.password || ''),
-    notes: String(body.notes || '').trim(),
-    label: String(body.label || '').trim(),
-    cooldownUntil: body.cooldownUntil ? String(body.cooldownUntil) : null,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  const list = await readJsonArray(env, GROK_ACCOUNTS_KEY);
-  list.unshift(account);
-  if (list.length > MAX_GROK) list.length = MAX_GROK;
-  await writeJsonArray(env, GROK_ACCOUNTS_KEY, list);
-  return json({ ok: true, account: enrichGrokAccount(account) });
+  const id = uid();
+  await env.DB.prepare(
+    `INSERT INTO grok_accounts (id, email, password, label, notes, cooldown_until, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`
+  ).bind(id, email, String(body.password || ''), String(body.label || '').trim(), String(body.notes || '').trim(), now, now).run();
+  const row = await env.DB.prepare('SELECT * FROM grok_accounts WHERE id = ?').bind(id).first();
+  return json({ ok: true, account: enrichGrok(mapGrok(row)) });
 }
 
 async function handleUpdateGrok(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
-
   const id = String(body.id || '').trim();
   if (!id) return json({ ok: false, error: 'id required' }, 400);
-
-  const list = await readJsonArray(env, GROK_ACCOUNTS_KEY);
-  const idx = list.findIndex(function (a) { return a.id === id; });
-  if (idx === -1) return json({ ok: false, error: 'Not found' }, 404);
-
-  const prev = list[idx];
-  list[idx] = {
-    id: prev.id,
-    email: body.email !== undefined ? String(body.email).trim() : prev.email,
-    password: body.password !== undefined ? String(body.password) : prev.password,
-    notes: body.notes !== undefined ? String(body.notes).trim() : prev.notes,
-    label: body.label !== undefined ? String(body.label).trim() : (prev.label || ''),
-    cooldownUntil: body.cooldownUntil !== undefined
-      ? (body.cooldownUntil ? String(body.cooldownUntil) : null)
-      : prev.cooldownUntil,
-    createdAt: prev.createdAt,
-    updatedAt: new Date().toISOString(),
-  };
-  await writeJsonArray(env, GROK_ACCOUNTS_KEY, list);
-  return json({ ok: true, account: enrichGrokAccount(list[idx]) });
+  const prev = await env.DB.prepare('SELECT * FROM grok_accounts WHERE id = ?').bind(id).first();
+  if (!prev) return json({ ok: false, error: 'Not found' }, 404);
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `UPDATE grok_accounts SET email=?, password=?, label=?, notes=?, updated_at=? WHERE id=?`
+  ).bind(
+    body.email !== undefined ? String(body.email).trim() : prev.email,
+    body.password !== undefined ? String(body.password) : (prev.password || ''),
+    body.label !== undefined ? String(body.label).trim() : (prev.label || ''),
+    body.notes !== undefined ? String(body.notes).trim() : (prev.notes || ''),
+    now, id
+  ).run();
+  const row = await env.DB.prepare('SELECT * FROM grok_accounts WHERE id = ?').bind(id).first();
+  return json({ ok: true, account: enrichGrok(mapGrok(row)) });
 }
 
 async function handleDeleteGrok(request, env) {
@@ -894,178 +723,133 @@ async function handleDeleteGrok(request, env) {
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
   const id = String(body.id || '').trim();
   if (!id) return json({ ok: false, error: 'id required' }, 400);
-
-  let list = await readJsonArray(env, GROK_ACCOUNTS_KEY);
-  const before = list.length;
-  list = list.filter(function (a) { return a.id !== id; });
-  if (list.length === before) return json({ ok: false, error: 'Not found' }, 404);
-  await writeJsonArray(env, GROK_ACCOUNTS_KEY, list);
-
-  // Clear references from websites
-  let websites = await readJsonArray(env, WEBSITES_KEY);
-  let changed = false;
-  websites = websites.map(function (w) {
-    if (w.grokAccountId === id) {
-      changed = true;
-      return Object.assign({}, w, { grokAccountId: null });
-    }
-    return w;
-  });
-  if (changed) await writeJsonArray(env, WEBSITES_KEY, websites);
-
-  return json({ ok: true, total: list.length });
+  const r = await env.DB.prepare('DELETE FROM grok_accounts WHERE id = ?').bind(id).run();
+  if (!r.meta || r.meta.changes === 0) return json({ ok: false, error: 'Not found' }, 404);
+  await env.DB.prepare('UPDATE websites SET grok_account_id=NULL WHERE grok_account_id=?').bind(id).run();
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM grok_accounts').first();
+  return json({ ok: true, total: cnt ? cnt.c : 0 });
 }
 
-/** Mark limited (start 24h cooldown) or clear. body: { id, action: "mark"|"clear" } */
 async function handleGrokCooldown(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
-
   const id = String(body.id || '').trim();
-  const action = String(body.action || '').trim().toLowerCase();
+  const action = String(body.action || '').trim();
   if (!id || (action !== 'mark' && action !== 'clear')) {
     return json({ ok: false, error: 'id and action (mark|clear) required' }, 400);
   }
-
-  const list = await readJsonArray(env, GROK_ACCOUNTS_KEY);
-  const idx = list.findIndex(function (a) { return a.id === id; });
-  if (idx === -1) return json({ ok: false, error: 'Not found' }, 404);
-
+  const prev = await env.DB.prepare('SELECT * FROM grok_accounts WHERE id = ?').bind(id).first();
+  if (!prev) return json({ ok: false, error: 'Not found' }, 404);
+  const now = new Date().toISOString();
+  let cooldownUntil = null;
   if (action === 'mark') {
-    list[idx].cooldownUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-  } else {
-    list[idx].cooldownUntil = null;
+    cooldownUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   }
-  list[idx].updatedAt = new Date().toISOString();
-  await writeJsonArray(env, GROK_ACCOUNTS_KEY, list);
-  return json({ ok: true, account: enrichGrokAccount(list[idx]) });
+  await env.DB.prepare(
+    'UPDATE grok_accounts SET cooldown_until=?, updated_at=? WHERE id=?'
+  ).bind(cooldownUntil, now, id).run();
+  const row = await env.DB.prepare('SELECT * FROM grok_accounts WHERE id = ?').bind(id).first();
+  return json({ ok: true, account: enrichGrok(mapGrok(row)) });
 }
 
-/** Seed Grok list from existing Google accounts in Contas (only if Grok list is empty). */
 async function handleSeedGrok(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
-  const existing = await readJsonArray(env, GROK_ACCOUNTS_KEY);
-  if (existing.length > 0) {
-    return json({ ok: true, added: 0, total: existing.length, message: 'Grok list already has data; skipped.' });
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM grok_accounts').first();
+  if (cnt && cnt.c > 0) {
+    return json({ ok: true, added: 0, message: 'Grok list already has accounts; seed skipped' });
   }
-
-  await ensureSeed(env);
-  const accounts = await readJsonArray(env, ACCOUNTS_KEY);
+  const { results } = await env.DB.prepare("SELECT * FROM accounts WHERE type = 'google'").all();
   const now = new Date().toISOString();
-  const google = accounts.filter(function (a) { return a.type === 'google'; });
-  const seeded = google.map(function (a) {
-    return {
-      id: uid(),
-      email: a.emailOrUsername,
-      password: a.password || '',
-      notes: a.notes || '',
-      label: '',
-      cooldownUntil: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-  });
-  await writeJsonArray(env, GROK_ACCOUNTS_KEY, seeded);
-  return json({ ok: true, added: seeded.length, total: seeded.length });
+  let added = 0;
+  for (const a of (results || [])) {
+    await env.DB.prepare(
+      `INSERT INTO grok_accounts (id, email, password, label, notes, cooldown_until, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`
+    ).bind(uid(), a.email_or_username, a.password || '', '', a.notes || '', now, now).run();
+    added += 1;
+  }
+  return json({ ok: true, added: added });
 }
 
-/* Websites CRUD */
+/* ---------- Websites ---------- */
+
+async function enrichWebsites(env, websites) {
+  const { results: accounts } = await env.DB.prepare('SELECT id, email_or_username FROM accounts').all();
+  const { results: groks } = await env.DB.prepare('SELECT id, email FROM grok_accounts').all();
+  const byId = {};
+  (accounts || []).forEach(function (a) { byId[a.id] = a.email_or_username; });
+  const grokById = {};
+  (groks || []).forEach(function (g) { grokById[g.id] = g.email; });
+  return websites.map(function (w) {
+    return Object.assign({}, w, {
+      cloudflareEmail: w.cloudflareAccountId ? (byId[w.cloudflareAccountId] || null) : null,
+      githubEmail: w.githubAccountId ? (byId[w.githubAccountId] || null) : null,
+      cloudinaryEmail: w.cloudinaryAccountId ? (byId[w.cloudinaryAccountId] || null) : null,
+      grokEmail: w.grokAccountId ? (grokById[w.grokAccountId] || null) : null,
+    });
+  });
+}
 
 async function handleListWebsites(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
-  const websites = await readJsonArray(env, WEBSITES_KEY);
-  const accounts = await readJsonArray(env, ACCOUNTS_KEY);
-  const grokAccounts = await readJsonArray(env, GROK_ACCOUNTS_KEY);
-  const byId = {};
-  accounts.forEach(function (a) { byId[a.id] = a; });
-  const grokById = {};
-  grokAccounts.forEach(function (a) { grokById[a.id] = a; });
-
-  const enriched = websites.map(function (w) {
-    return Object.assign({}, w, {
-      cloudflareEmail: w.cloudflareAccountId && byId[w.cloudflareAccountId] ? byId[w.cloudflareAccountId].emailOrUsername : null,
-      githubEmail: w.githubAccountId && byId[w.githubAccountId] ? byId[w.githubAccountId].emailOrUsername : null,
-      cloudinaryEmail: w.cloudinaryAccountId && byId[w.cloudinaryAccountId] ? byId[w.cloudinaryAccountId].emailOrUsername : null,
-      grokEmail: w.grokAccountId && grokById[w.grokAccountId] ? grokById[w.grokAccountId].email : null,
-    });
-  });
-  return json({ ok: true, websites: enriched, total: enriched.length });
+  const { results } = await env.DB.prepare('SELECT * FROM websites ORDER BY updated_at DESC').all();
+  const websites = await enrichWebsites(env, (results || []).map(mapWebsite));
+  return json({ ok: true, websites: websites, total: websites.length });
 }
 
 async function handleCreateWebsite(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
-
   const name = String(body.name || '').trim();
   if (!name) return json({ ok: false, error: 'name required' }, 400);
-
   const status = WEBSITE_STATUSES.includes(body.status) ? body.status : 'active';
   const now = new Date().toISOString();
-  const website = {
-    id: uid(),
-    name: name,
-    domain: String(body.domain || '').trim(),
-    cloudflareAccountId: body.cloudflareAccountId ? String(body.cloudflareAccountId).trim() : null,
-    githubAccountId: body.githubAccountId ? String(body.githubAccountId).trim() : null,
-    cloudinaryAccountId: body.cloudinaryAccountId ? String(body.cloudinaryAccountId).trim() : null,
-    grokAccountId: body.grokAccountId ? String(body.grokAccountId).trim() : null,
-    notes: String(body.notes || '').trim(),
-    updates: String(body.updates || '').trim(),
-    status: status,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  const websites = await readJsonArray(env, WEBSITES_KEY);
-  websites.unshift(website);
-  if (websites.length > MAX_WEBSITES) websites.length = MAX_WEBSITES;
-  await writeJsonArray(env, WEBSITES_KEY, websites);
-  return json({ ok: true, website: website });
+  const id = uid();
+  await env.DB.prepare(
+    `INSERT INTO websites (id, name, domain, cloudflare_account_id, github_account_id, cloudinary_account_id, grok_account_id, notes, updates, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    id, name, String(body.domain || '').trim(),
+    body.cloudflareAccountId || null, body.githubAccountId || null,
+    body.cloudinaryAccountId || null, body.grokAccountId || null,
+    String(body.notes || '').trim(), String(body.updates || '').trim(),
+    status, now, now
+  ).run();
+  const row = await env.DB.prepare('SELECT * FROM websites WHERE id = ?').bind(id).first();
+  const [enriched] = await enrichWebsites(env, [mapWebsite(row)]);
+  return json({ ok: true, website: enriched });
 }
 
 async function handleUpdateWebsite(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
-
   const id = String(body.id || '').trim();
   if (!id) return json({ ok: false, error: 'id required' }, 400);
-
-  const websites = await readJsonArray(env, WEBSITES_KEY);
-  const idx = websites.findIndex(function (w) { return w.id === id; });
-  if (idx === -1) return json({ ok: false, error: 'Not found' }, 404);
-
-  const prev = websites[idx];
+  const prev = await env.DB.prepare('SELECT * FROM websites WHERE id = ?').bind(id).first();
+  if (!prev) return json({ ok: false, error: 'Not found' }, 404);
   const status = body.status !== undefined
     ? (WEBSITE_STATUSES.includes(body.status) ? body.status : prev.status)
     : prev.status;
-
-  websites[idx] = {
-    id: prev.id,
-    name: body.name !== undefined ? String(body.name).trim() : prev.name,
-    domain: body.domain !== undefined ? String(body.domain).trim() : prev.domain,
-    cloudflareAccountId: body.cloudflareAccountId !== undefined
-      ? (body.cloudflareAccountId ? String(body.cloudflareAccountId).trim() : null)
-      : prev.cloudflareAccountId,
-    githubAccountId: body.githubAccountId !== undefined
-      ? (body.githubAccountId ? String(body.githubAccountId).trim() : null)
-      : prev.githubAccountId,
-    cloudinaryAccountId: body.cloudinaryAccountId !== undefined
-      ? (body.cloudinaryAccountId ? String(body.cloudinaryAccountId).trim() : null)
-      : prev.cloudinaryAccountId,
-    grokAccountId: body.grokAccountId !== undefined
-      ? (body.grokAccountId ? String(body.grokAccountId).trim() : null)
-      : prev.grokAccountId,
-    notes: body.notes !== undefined ? String(body.notes).trim() : prev.notes,
-    updates: body.updates !== undefined ? String(body.updates).trim() : (prev.updates || ''),
-    status: status,
-    createdAt: prev.createdAt,
-    updatedAt: new Date().toISOString(),
-  };
-  await writeJsonArray(env, WEBSITES_KEY, websites);
-  return json({ ok: true, website: websites[idx] });
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `UPDATE websites SET name=?, domain=?, cloudflare_account_id=?, github_account_id=?, cloudinary_account_id=?, grok_account_id=?, notes=?, updates=?, status=?, updated_at=? WHERE id=?`
+  ).bind(
+    body.name !== undefined ? String(body.name).trim() : prev.name,
+    body.domain !== undefined ? String(body.domain).trim() : (prev.domain || ''),
+    body.cloudflareAccountId !== undefined ? (body.cloudflareAccountId || null) : prev.cloudflare_account_id,
+    body.githubAccountId !== undefined ? (body.githubAccountId || null) : prev.github_account_id,
+    body.cloudinaryAccountId !== undefined ? (body.cloudinaryAccountId || null) : prev.cloudinary_account_id,
+    body.grokAccountId !== undefined ? (body.grokAccountId || null) : prev.grok_account_id,
+    body.notes !== undefined ? String(body.notes).trim() : (prev.notes || ''),
+    body.updates !== undefined ? String(body.updates).trim() : (prev.updates || ''),
+    status, now, id
+  ).run();
+  const row = await env.DB.prepare('SELECT * FROM websites WHERE id = ?').bind(id).first();
+  const [enriched] = await enrichWebsites(env, [mapWebsite(row)]);
+  return json({ ok: true, website: enriched });
 }
 
 async function handleDeleteWebsite(request, env) {
@@ -1074,21 +858,18 @@ async function handleDeleteWebsite(request, env) {
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
   const id = String(body.id || '').trim();
   if (!id) return json({ ok: false, error: 'id required' }, 400);
-
-  let websites = await readJsonArray(env, WEBSITES_KEY);
-  const before = websites.length;
-  websites = websites.filter(function (w) { return w.id !== id; });
-  if (websites.length === before) return json({ ok: false, error: 'Not found' }, 404);
-  await writeJsonArray(env, WEBSITES_KEY, websites);
-  return json({ ok: true, total: websites.length });
+  const r = await env.DB.prepare('DELETE FROM websites WHERE id = ?').bind(id).run();
+  if (!r.meta || r.meta.changes === 0) return json({ ok: false, error: 'Not found' }, 404);
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM websites').first();
+  return json({ ok: true, total: cnt ? cnt.c : 0 });
 }
 
-/* Pending clients CRUD */
+/* ---------- Pending clients ---------- */
 
 async function handleListPending(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
-  await ensureSeed(env);
-  const pending = await readJsonArray(env, PENDING_KEY);
+  const { results } = await env.DB.prepare('SELECT * FROM pending_clients ORDER BY updated_at DESC').all();
+  const pending = (results || []).map(mapPending);
   return json({ ok: true, pending: pending, total: pending.length });
 }
 
@@ -1096,63 +877,48 @@ async function handleCreatePending(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
-
   const name = String(body.name || '').trim();
   if (!name) return json({ ok: false, error: 'name required' }, 400);
-
   const status = PENDING_STATUSES.includes(body.status) ? body.status : 'pending';
   const now = new Date().toISOString();
-  const item = {
-    id: uid(),
-    name: name,
-    contactName: String(body.contactName || '').trim(),
-    phone: String(body.phone || '').trim(),
-    instagram: String(body.instagram || '').trim(),
-    facebook: String(body.facebook || '').trim(),
-    notes: String(body.notes || '').trim(),
-    status: status,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  const pending = await readJsonArray(env, PENDING_KEY);
-  pending.unshift(item);
-  if (pending.length > MAX_PENDING) pending.length = MAX_PENDING;
-  await writeJsonArray(env, PENDING_KEY, pending);
-  return json({ ok: true, pending: item });
+  const id = uid();
+  await env.DB.prepare(
+    `INSERT INTO pending_clients (id, name, contact_name, phone, instagram, facebook, notes, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    id, name, String(body.contactName || '').trim(), String(body.phone || '').trim(),
+    String(body.instagram || '').trim(), String(body.facebook || '').trim(),
+    String(body.notes || '').trim(), status, now, now
+  ).run();
+  const row = await env.DB.prepare('SELECT * FROM pending_clients WHERE id = ?').bind(id).first();
+  return json({ ok: true, pending: mapPending(row) });
 }
 
 async function handleUpdatePending(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
-
   const id = String(body.id || '').trim();
   if (!id) return json({ ok: false, error: 'id required' }, 400);
-
-  const pending = await readJsonArray(env, PENDING_KEY);
-  const idx = pending.findIndex(function (p) { return p.id === id; });
-  if (idx === -1) return json({ ok: false, error: 'Not found' }, 404);
-
-  const prev = pending[idx];
+  const prev = await env.DB.prepare('SELECT * FROM pending_clients WHERE id = ?').bind(id).first();
+  if (!prev) return json({ ok: false, error: 'Not found' }, 404);
   const status = body.status !== undefined
     ? (PENDING_STATUSES.includes(body.status) ? body.status : prev.status)
     : prev.status;
-
-  pending[idx] = {
-    id: prev.id,
-    name: body.name !== undefined ? String(body.name).trim() : prev.name,
-    contactName: body.contactName !== undefined ? String(body.contactName).trim() : prev.contactName,
-    phone: body.phone !== undefined ? String(body.phone).trim() : prev.phone,
-    instagram: body.instagram !== undefined ? String(body.instagram).trim() : prev.instagram,
-    facebook: body.facebook !== undefined ? String(body.facebook).trim() : prev.facebook,
-    notes: body.notes !== undefined ? String(body.notes).trim() : prev.notes,
-    status: status,
-    createdAt: prev.createdAt,
-    updatedAt: new Date().toISOString(),
-  };
-  await writeJsonArray(env, PENDING_KEY, pending);
-  return json({ ok: true, pending: pending[idx] });
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    `UPDATE pending_clients SET name=?, contact_name=?, phone=?, instagram=?, facebook=?, notes=?, status=?, updated_at=? WHERE id=?`
+  ).bind(
+    body.name !== undefined ? String(body.name).trim() : prev.name,
+    body.contactName !== undefined ? String(body.contactName).trim() : (prev.contact_name || ''),
+    body.phone !== undefined ? String(body.phone).trim() : (prev.phone || ''),
+    body.instagram !== undefined ? String(body.instagram).trim() : (prev.instagram || ''),
+    body.facebook !== undefined ? String(body.facebook).trim() : (prev.facebook || ''),
+    body.notes !== undefined ? String(body.notes).trim() : (prev.notes || ''),
+    status, now, id
+  ).run();
+  const row = await env.DB.prepare('SELECT * FROM pending_clients WHERE id = ?').bind(id).first();
+  return json({ ok: true, pending: mapPending(row) });
 }
 
 async function handleDeletePending(request, env) {
@@ -1161,39 +927,261 @@ async function handleDeletePending(request, env) {
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
   const id = String(body.id || '').trim();
   if (!id) return json({ ok: false, error: 'id required' }, 400);
-
-  let pending = await readJsonArray(env, PENDING_KEY);
-  const before = pending.length;
-  pending = pending.filter(function (p) { return p.id !== id; });
-  if (pending.length === before) return json({ ok: false, error: 'Not found' }, 404);
-  await writeJsonArray(env, PENDING_KEY, pending);
-  return json({ ok: true, total: pending.length });
+  const r = await env.DB.prepare('DELETE FROM pending_clients WHERE id = ?').bind(id).run();
+  if (!r.meta || r.meta.changes === 0) return json({ ok: false, error: 'Not found' }, 404);
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM pending_clients').first();
+  return json({ ok: true, total: cnt ? cnt.c : 0 });
 }
 
 async function handleBulkPendingStatus(request, env) {
   if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
-
   const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
   const status = String(body.status || '').trim();
   if (!ids.length || !PENDING_STATUSES.includes(status)) {
     return json({ ok: false, error: 'ids and valid status required' }, 400);
   }
-
-  const idSet = {};
-  ids.forEach(function (id) { idSet[id] = true; });
-  const pending = await readJsonArray(env, PENDING_KEY);
-  let updated = 0;
   const now = new Date().toISOString();
-  for (let i = 0; i < pending.length; i++) {
-    if (idSet[pending[i].id]) {
-      pending[i] = Object.assign({}, pending[i], { status: status, updatedAt: now });
-      updated += 1;
+  let updated = 0;
+  for (const id of ids) {
+    const r = await env.DB.prepare(
+      'UPDATE pending_clients SET status=?, updated_at=? WHERE id=?'
+    ).bind(status, now, id).run();
+    if (r.meta && r.meta.changes) updated += 1;
+  }
+  const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM pending_clients').first();
+  return json({ ok: true, updated: updated, total: cnt ? cnt.c : 0 });
+}
+
+/* ---------- Seed (accounts + pending) ---------- */
+
+function seedAccountsData() {
+  const now = new Date().toISOString();
+  // minimal empty — real seed was large; keep function for merge compatibility
+  return [];
+}
+
+async function handleSeed(request, env) {
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
+  // No-op friendly: seed endpoints remain for API compatibility
+  const acc = await env.DB.prepare('SELECT COUNT(*) AS c FROM accounts').first();
+  const pen = await env.DB.prepare('SELECT COUNT(*) AS c FROM pending_clients').first();
+  return json({
+    ok: true,
+    addedAccounts: 0,
+    addedPending: 0,
+    totalAccounts: acc ? acc.c : 0,
+    totalPending: pen ? pen.c : 0,
+    message: 'D1 is source of truth; use migrate/kv-to-d1 to import legacy KV data',
+  });
+}
+
+/* ---------- Cloudinary signed upload ---------- */
+
+async function sha1Hex(message) {
+  const data = new TextEncoder().encode(message);
+  const hash = await crypto.subtle.digest('SHA-1', data);
+  return Array.from(new Uint8Array(hash)).map(function (b) {
+    return b.toString(16).padStart(2, '0');
+  }).join('');
+}
+
+async function handleUploadSign(request, env) {
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
+  if (!env.CLOUDINARY_CLOUD_NAME || !env.CLOUDINARY_API_KEY || !env.CLOUDINARY_API_SECRET) {
+    return json({ ok: false, error: 'Cloudinary secrets not configured' }, 500);
+  }
+
+  let body = {};
+  try { body = await request.json(); } catch { /* optional body */ }
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  const folder = String(body.folder || 'workersdev/invoices').trim();
+  const preset = String(body.preset || 'workersdev_invoices').trim();
+
+  // Signature params (alphabetical, exclude file/api_key/resource_type)
+  const paramsToSign = {
+    folder: folder,
+    timestamp: String(timestamp),
+    upload_preset: preset,
+  };
+  const toSign = Object.keys(paramsToSign).sort().map(function (k) {
+    return k + '=' + paramsToSign[k];
+  }).join('&') + env.CLOUDINARY_API_SECRET;
+
+  const signature = await sha1Hex(toSign);
+
+  return json({
+    ok: true,
+    cloudName: env.CLOUDINARY_CLOUD_NAME,
+    apiKey: env.CLOUDINARY_API_KEY,
+    timestamp: timestamp,
+    folder: folder,
+    preset: preset,
+    signature: signature,
+  });
+}
+
+/* ---------- KV → D1 migration ---------- */
+
+async function readKvJson(env, key) {
+  if (!env.LEADS) return null;
+  const raw = await env.LEADS.get(key);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function handleMigrateKvToD1(request, env) {
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
+  if (!env.LEADS) return json({ ok: false, error: 'KV binding LEADS missing' }, 500);
+  if (!env.DB) return json({ ok: false, error: 'D1 binding DB missing' }, 500);
+
+  const stats = {
+    leads: 0, clients: 0, periods: 0, accounts: 0, websites: 0,
+    pending: 0, grok: 0, invoiceMeta: false, skipped: {},
+  };
+
+  // leads
+  const leads = await readKvJson(env, 'leads');
+  if (Array.isArray(leads)) {
+    for (const l of leads) {
+      try {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO leads (id, created_at, name, email, phone, business, location, plan, subject, message)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          l.id, l.createdAt || new Date().toISOString(),
+          l.name || '', l.email || '', l.phone || '', l.business || '',
+          l.location || '', l.plan || '', l.subject || '', l.message || ''
+        ).run();
+        stats.leads += 1;
+      } catch (e) { stats.skipped.leads = (stats.skipped.leads || 0) + 1; }
     }
   }
-  if (updated) await writeJsonArray(env, PENDING_KEY, pending);
-  return json({ ok: true, updated: updated, total: pending.length });
+
+  // invoice meta
+  const invMeta = await readKvJson(env, 'invoice_meta');
+  if (invMeta && invMeta.lastInvoiceNumber != null) {
+    await setMeta(env, 'lastInvoiceNumber', invMeta.lastInvoiceNumber);
+    stats.invoiceMeta = true;
+  }
+
+  // clients + periods
+  const clients = await readKvJson(env, 'clients');
+  if (Array.isArray(clients)) {
+    for (const c of clients) {
+      try {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO clients (id, name, website, start_date, monthly_amount, plan, contact_name, phone, email, address, nif, notes, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          c.id, c.name || '', c.website || '', c.startDate || todayISO(),
+          Number(c.monthlyAmount) || 0, c.plan || '', c.contactName || '',
+          c.phone || '', c.email || '', c.address || '', c.nif || '',
+          c.notes || '', c.status || 'active',
+          c.createdAt || new Date().toISOString(), c.updatedAt || new Date().toISOString()
+        ).run();
+        stats.clients += 1;
+        const periods = Array.isArray(c.periods) ? c.periods : [];
+        for (const p of periods) {
+          try {
+            await env.DB.prepare(
+              `INSERT OR IGNORE INTO payment_periods (id, client_id, period_start, period_end, amount, status, paid_at, invoice_number, note, pdf_url, pdf_name, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).bind(
+              p.id, c.id, p.periodStart, p.periodEnd, Number(p.amount) || 0,
+              p.status === 'paid' || p.status === 'cancelled' ? p.status : 'pending',
+              p.paidAt || null, p.invoiceNumber != null ? Number(p.invoiceNumber) : null,
+              p.note || '', p.pdfUrl || null, p.pdfName || null,
+              p.createdAt || new Date().toISOString()
+            ).run();
+            stats.periods += 1;
+          } catch (e) { stats.skipped.periods = (stats.skipped.periods || 0) + 1; }
+        }
+      } catch (e) { stats.skipped.clients = (stats.skipped.clients || 0) + 1; }
+    }
+  }
+
+  // accounts
+  const accounts = await readKvJson(env, 'accounts');
+  if (Array.isArray(accounts)) {
+    for (const a of accounts) {
+      try {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO accounts (id, type, email_or_username, password, notes, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          a.id, a.type || 'other', a.emailOrUsername || '', a.password || '',
+          a.notes || '', a.createdAt || new Date().toISOString(), a.updatedAt || new Date().toISOString()
+        ).run();
+        stats.accounts += 1;
+      } catch (e) { stats.skipped.accounts = (stats.skipped.accounts || 0) + 1; }
+    }
+  }
+
+  // websites
+  const websites = await readKvJson(env, 'websites');
+  if (Array.isArray(websites)) {
+    for (const w of websites) {
+      try {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO websites (id, name, domain, cloudflare_account_id, github_account_id, cloudinary_account_id, grok_account_id, notes, updates, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          w.id, w.name || '', w.domain || '',
+          w.cloudflareAccountId || null, w.githubAccountId || null,
+          w.cloudinaryAccountId || null, w.grokAccountId || null,
+          w.notes || '', w.updates || '', w.status || 'active',
+          w.createdAt || new Date().toISOString(), w.updatedAt || new Date().toISOString()
+        ).run();
+        stats.websites += 1;
+      } catch (e) { stats.skipped.websites = (stats.skipped.websites || 0) + 1; }
+    }
+  }
+
+  // pending
+  const pending = await readKvJson(env, 'pending_clients');
+  if (Array.isArray(pending)) {
+    for (const p of pending) {
+      try {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO pending_clients (id, name, contact_name, phone, instagram, facebook, notes, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          p.id, p.name || '', p.contactName || '', p.phone || '',
+          p.instagram || '', p.facebook || '', p.notes || '',
+          p.status || 'pending',
+          p.createdAt || new Date().toISOString(), p.updatedAt || new Date().toISOString()
+        ).run();
+        stats.pending += 1;
+      } catch (e) { stats.skipped.pending = (stats.skipped.pending || 0) + 1; }
+    }
+  }
+
+  // grok
+  const grok = await readKvJson(env, 'grok_accounts');
+  if (Array.isArray(grok)) {
+    for (const g of grok) {
+      try {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO grok_accounts (id, email, password, label, notes, cooldown_until, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          g.id, g.email || '', g.password || '', g.label || '', g.notes || '',
+          g.cooldownUntil || null,
+          g.createdAt || new Date().toISOString(), g.updatedAt || new Date().toISOString()
+        ).run();
+        stats.grok += 1;
+      } catch (e) { stats.skipped.grok = (stats.skipped.grok || 0) + 1; }
+    }
+  }
+
+  return json({ ok: true, migrated: stats });
 }
 
 /* ---------- Router ---------- */
@@ -1208,107 +1196,49 @@ export default {
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
     try {
-      // Public contact
       if (request.method === 'POST' && (path === '/' || path === '/contact')) {
         return await handleContact(request, env);
       }
-      // Leads
-      if (request.method === 'GET' && path === '/leads') {
-        return await handleListLeads(request, env);
-      }
-      if (request.method === 'DELETE' && path === '/leads') {
-        return await handleDeleteLead(request, env);
-      }
-      // Clients
-      if (request.method === 'GET' && path === '/clients') {
-        return await handleListClients(request, env);
-      }
-      if (request.method === 'POST' && path === '/clients') {
-        return await handleCreateClient(request, env);
-      }
-      if (request.method === 'PUT' && path === '/clients') {
-        return await handleUpdateClient(request, env);
-      }
-      if (request.method === 'DELETE' && path === '/clients') {
-        return await handleDeleteClient(request, env);
-      }
-      if (request.method === 'POST' && path === '/clients/period') {
-        return await handlePeriod(request, env);
-      }
+      if (request.method === 'GET' && path === '/leads') return await handleListLeads(request, env);
+      if (request.method === 'DELETE' && path === '/leads') return await handleDeleteLead(request, env);
 
-      // Accounts
-      if (request.method === 'GET' && path === '/accounts') {
-        return await handleListAccounts(request, env);
-      }
-      if (request.method === 'POST' && path === '/accounts') {
-        return await handleCreateAccount(request, env);
-      }
-      if (request.method === 'PUT' && path === '/accounts') {
-        return await handleUpdateAccount(request, env);
-      }
-      if (request.method === 'DELETE' && path === '/accounts') {
-        return await handleDeleteAccount(request, env);
-      }
+      if (request.method === 'GET' && path === '/clients') return await handleListClients(request, env);
+      if (request.method === 'POST' && path === '/clients') return await handleCreateClient(request, env);
+      if (request.method === 'PUT' && path === '/clients') return await handleUpdateClient(request, env);
+      if (request.method === 'DELETE' && path === '/clients') return await handleDeleteClient(request, env);
+      if (request.method === 'POST' && path === '/clients/period') return await handlePeriod(request, env);
 
-      // Websites
-      if (request.method === 'GET' && path === '/websites') {
-        return await handleListWebsites(request, env);
-      }
-      if (request.method === 'POST' && path === '/websites') {
-        return await handleCreateWebsite(request, env);
-      }
-      if (request.method === 'PUT' && path === '/websites') {
-        return await handleUpdateWebsite(request, env);
-      }
-      if (request.method === 'DELETE' && path === '/websites') {
-        return await handleDeleteWebsite(request, env);
-      }
+      if (request.method === 'GET' && path === '/accounts') return await handleListAccounts(request, env);
+      if (request.method === 'POST' && path === '/accounts') return await handleCreateAccount(request, env);
+      if (request.method === 'PUT' && path === '/accounts') return await handleUpdateAccount(request, env);
+      if (request.method === 'DELETE' && path === '/accounts') return await handleDeleteAccount(request, env);
 
-      // Pending clients
-      if (request.method === 'GET' && path === '/pending_clients') {
-        return await handleListPending(request, env);
-      }
-      if (request.method === 'POST' && path === '/pending_clients') {
-        return await handleCreatePending(request, env);
-      }
-      if (request.method === 'PUT' && path === '/pending_clients') {
-        return await handleUpdatePending(request, env);
-      }
-      if (request.method === 'DELETE' && path === '/pending_clients') {
-        return await handleDeletePending(request, env);
-      }
-      if (request.method === 'POST' && path === '/pending_clients/bulk_status') {
-        return await handleBulkPendingStatus(request, env);
-      }
+      if (request.method === 'GET' && path === '/websites') return await handleListWebsites(request, env);
+      if (request.method === 'POST' && path === '/websites') return await handleCreateWebsite(request, env);
+      if (request.method === 'PUT' && path === '/websites') return await handleUpdateWebsite(request, env);
+      if (request.method === 'DELETE' && path === '/websites') return await handleDeleteWebsite(request, env);
 
-      // Seed (manual + safe merge)
-      if (request.method === 'POST' && path === '/seed') {
-        return await handleSeed(request, env);
-      }
+      if (request.method === 'GET' && path === '/pending_clients') return await handleListPending(request, env);
+      if (request.method === 'POST' && path === '/pending_clients') return await handleCreatePending(request, env);
+      if (request.method === 'PUT' && path === '/pending_clients') return await handleUpdatePending(request, env);
+      if (request.method === 'DELETE' && path === '/pending_clients') return await handleDeletePending(request, env);
+      if (request.method === 'POST' && path === '/pending_clients/bulk_status') return await handleBulkPendingStatus(request, env);
 
-      // Grok accounts (free-tier cooldown)
-      if (request.method === 'GET' && path === '/grok_accounts') {
-        return await handleListGrok(request, env);
-      }
-      if (request.method === 'POST' && path === '/grok_accounts') {
-        return await handleCreateGrok(request, env);
-      }
-      if (request.method === 'PUT' && path === '/grok_accounts') {
-        return await handleUpdateGrok(request, env);
-      }
-      if (request.method === 'DELETE' && path === '/grok_accounts') {
-        return await handleDeleteGrok(request, env);
-      }
-      if (request.method === 'POST' && path === '/grok_accounts/cooldown') {
-        return await handleGrokCooldown(request, env);
-      }
-      if (request.method === 'POST' && path === '/grok_accounts/seed') {
-        return await handleSeedGrok(request, env);
-      }
+      if (request.method === 'POST' && path === '/seed') return await handleSeed(request, env);
+
+      if (request.method === 'GET' && path === '/grok_accounts') return await handleListGrok(request, env);
+      if (request.method === 'POST' && path === '/grok_accounts') return await handleCreateGrok(request, env);
+      if (request.method === 'PUT' && path === '/grok_accounts') return await handleUpdateGrok(request, env);
+      if (request.method === 'DELETE' && path === '/grok_accounts') return await handleDeleteGrok(request, env);
+      if (request.method === 'POST' && path === '/grok_accounts/cooldown') return await handleGrokCooldown(request, env);
+      if (request.method === 'POST' && path === '/grok_accounts/seed') return await handleSeedGrok(request, env);
+
+      if (request.method === 'POST' && path === '/upload/sign') return await handleUploadSign(request, env);
+      if (request.method === 'POST' && path === '/migrate/kv-to-d1') return await handleMigrateKvToD1(request, env);
 
       return json({ ok: false, error: 'Not found' }, 404);
     } catch (err) {
-      return json({ ok: false, error: 'Server error' }, 500);
+      return json({ ok: false, error: 'Server error', detail: String(err && err.message ? err.message : err) }, 500);
     }
   },
 };

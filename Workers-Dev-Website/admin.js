@@ -313,6 +313,7 @@
     'grokFormPanel',
     'websiteFormPanel',
     'pendingFormPanel',
+    'periodFormPanel',
   ];
 
   function closeAllFormPanels() {
@@ -400,8 +401,20 @@
     document.getElementById('sumTotal').textContent = summary.total != null ? summary.total : '—';
     document.getElementById('sumActive').textContent = summary.active != null ? summary.active : '—';
     document.getElementById('sumOverdue').textContent = summary.overdue != null ? summary.overdue : '—';
-    document.getElementById('sumExpected').textContent =
-      summary.expectedThisMonth != null ? formatMoney(summary.expectedThisMonth) : '—';
+    const monthEl = document.getElementById('sumExpectedMonth');
+    const yearEl = document.getElementById('sumExpectedYear');
+    if (monthEl) {
+      const confM = summary.confirmedThisMonth != null ? summary.confirmedThisMonth : 0;
+      const expM = summary.expectedThisMonth != null ? summary.expectedThisMonth : 0;
+      monthEl.textContent = formatMoney(confM) + ' / ' + formatMoney(expM);
+      monthEl.title = 'Confirmado / Esperado este mês';
+    }
+    if (yearEl) {
+      const confY = summary.confirmedThisYear != null ? summary.confirmedThisYear : 0;
+      const expY = summary.expectedThisYear != null ? summary.expectedThisYear : 0;
+      yearEl.textContent = formatMoney(confY) + ' / ' + formatMoney(expY);
+      yearEl.title = 'Confirmado / Esperado este ano';
+    }
   }
 
   function filteredClients() {
@@ -606,6 +619,10 @@
           (p.status === 'pending' || p.status === 'overdue'
             ? '<button type="button" class="admin-btn admin-btn--sm admin-btn--solid btn-mark-paid" data-period="' + escapeHtml(p.id) + '">Marcar pago</button>'
             : '') +
+          '<button type="button" class="admin-btn admin-btn--sm btn-edit-period" data-period="' + escapeHtml(p.id) + '">Editar</button>' +
+          (p.pdfUrl
+            ? '<a class="admin-btn admin-btn--sm" href="' + escapeHtml(p.pdfUrl) + '" target="_blank" rel="noopener">Ver PDF</a>'
+            : '') +
         '</div>';
       periodList.appendChild(item);
     });
@@ -619,9 +636,47 @@
     if (client) openClientDetail(client);
   });
 
+  async function refreshClientAfterPeriod(data) {
+    const idx = clientsCache.findIndex(function (c) { return c.id === selectedClientId; });
+    if (idx !== -1 && data.client) clientsCache[idx] = data.client;
+    try {
+      const full = await api('/clients', { headers: authHeaders() });
+      if (full.summary) renderSummary(full.summary);
+      if (full.clients) clientsCache = full.clients;
+    } catch (_) {}
+    renderClients();
+    if (data.client) openClientDetail(data.client);
+  }
+
+  function openPeriodForm(period) {
+    document.getElementById('periodFormTitle').textContent = period ? 'Editar período' : 'Adicionar período passado';
+    document.getElementById('pfPeriodId').value = period ? period.id : '';
+    document.getElementById('pfPeriodAction').value = period ? 'edit' : 'add';
+    document.getElementById('pfPeriodStart').value = period ? (period.periodStart || '') : '';
+    document.getElementById('pfPeriodEnd').value = period ? (period.periodEnd || '') : '';
+    document.getElementById('pfPeriodAmount').value = period ? (period.amount || '') : '';
+    document.getElementById('pfPeriodStatus').value = period
+      ? (period.status === 'overdue' ? 'pending' : period.status)
+      : 'paid';
+    document.getElementById('pfPeriodInvoice').value = period && period.invoiceNumber != null ? period.invoiceNumber : '';
+    document.getElementById('pfPeriodNote').value = period ? (period.note || '') : '';
+    document.getElementById('pfPeriodPdf').value = period && period.pdfUrl ? period.pdfUrl : '';
+    const fileInp = document.getElementById('pfPeriodPdfFile');
+    if (fileInp) fileInp.value = '';
+    openFormPanel(document.getElementById('periodFormPanel'));
+  }
+
   periodList.addEventListener('click', async function (e) {
+    if (!selectedClientId) return;
+    const editBtn = e.target.closest('.btn-edit-period');
+    if (editBtn) {
+      const client = clientsCache.find(function (c) { return c.id === selectedClientId; });
+      const period = (client && client.periods || []).find(function (p) { return p.id === editBtn.getAttribute('data-period'); });
+      if (period) openPeriodForm(period);
+      return;
+    }
     const btn = e.target.closest('.btn-mark-paid');
-    if (!btn || !selectedClientId) return;
+    if (!btn) return;
     const periodId = btn.getAttribute('data-period');
     if (!confirm('Marcar este período como pago?')) return;
     try {
@@ -634,12 +689,7 @@
           periodId: periodId,
         }),
       });
-      // refresh cache entry
-      const idx = clientsCache.findIndex(function (c) { return c.id === selectedClientId; });
-      if (idx !== -1 && data.client) clientsCache[idx] = data.client;
-      renderSummary((await api('/clients', { headers: authHeaders() })).summary || {});
-      renderClients();
-      if (data.client) openClientDetail(data.client);
+      await refreshClientAfterPeriod(data);
     } catch (err) {
       if (err.message !== '401') {
         alert('Erro: ' + err.message);
@@ -647,6 +697,98 @@
       }
     }
   });
+
+  const btnDetailAddPeriod = document.getElementById('btnDetailAddPeriod');
+  if (btnDetailAddPeriod) {
+    btnDetailAddPeriod.addEventListener('click', function () {
+      if (!selectedClientId) return;
+      openPeriodForm(null);
+    });
+  }
+
+  const periodForm = document.getElementById('periodForm');
+  if (periodForm) {
+    periodForm.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      if (!selectedClientId) return;
+      const action = document.getElementById('pfPeriodAction').value;
+      const body = {
+        action: action,
+        clientId: selectedClientId,
+        periodStart: document.getElementById('pfPeriodStart').value,
+        periodEnd: document.getElementById('pfPeriodEnd').value,
+        amount: Number(document.getElementById('pfPeriodAmount').value),
+        status: document.getElementById('pfPeriodStatus').value,
+        note: document.getElementById('pfPeriodNote').value.trim(),
+      };
+      const inv = document.getElementById('pfPeriodInvoice').value;
+      if (inv) body.invoiceNumber = Number(inv);
+      const pdfUrl = document.getElementById('pfPeriodPdf').value.trim();
+      if (pdfUrl) {
+        body.pdfUrl = pdfUrl;
+        body.pdfName = pdfUrl.split('/').pop() || 'invoice.pdf';
+      } else if (action === 'edit') {
+        body.pdfUrl = '';
+        body.pdfName = '';
+      }
+      if (action === 'edit') body.periodId = document.getElementById('pfPeriodId').value;
+      try {
+        const data = await api('/clients/period', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(body),
+        });
+        closeFormPanel(document.getElementById('periodFormPanel'));
+        await refreshClientAfterPeriod(data);
+      } catch (err) {
+        alert('Erro: ' + (err.message || err));
+      }
+    });
+    document.getElementById('pfPeriodCancel').addEventListener('click', function () {
+      closeFormPanel(document.getElementById('periodFormPanel'));
+    });
+  }
+
+  const btnUploadPeriodPdf = document.getElementById('btnUploadPeriodPdf');
+  if (btnUploadPeriodPdf) {
+    btnUploadPeriodPdf.addEventListener('click', async function () {
+      const fileInp = document.getElementById('pfPeriodPdfFile');
+      const file = fileInp && fileInp.files && fileInp.files[0];
+      if (!file) { alert('Escolha um ficheiro PDF primeiro.'); return; }
+      if (file.type && file.type !== 'application/pdf') {
+        if (!confirm('O ficheiro não parece PDF. Continuar?')) return;
+      }
+      btnUploadPeriodPdf.disabled = true;
+      btnUploadPeriodPdf.textContent = 'A carregar…';
+      try {
+        const sign = await api('/upload/sign', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ folder: 'workersdev/invoices', preset: 'workersdev_invoices' }),
+        });
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('api_key', sign.apiKey);
+        fd.append('timestamp', String(sign.timestamp));
+        fd.append('signature', sign.signature);
+        fd.append('folder', sign.folder);
+        fd.append('upload_preset', sign.preset);
+        const up = await fetch('https://api.cloudinary.com/v1_1/' + sign.cloudName + '/raw/upload', {
+          method: 'POST',
+          body: fd,
+        });
+        const upJson = await up.json();
+        if (!up.ok) throw new Error(upJson.error && upJson.error.message ? upJson.error.message : 'Upload failed');
+        document.getElementById('pfPeriodPdf').value = upJson.secure_url || upJson.url || '';
+        alert('PDF carregado. Clique Guardar para anexar ao período.');
+      } catch (err) {
+        alert('Erro no upload: ' + (err.message || err));
+      } finally {
+        btnUploadPeriodPdf.disabled = false;
+        btnUploadPeriodPdf.textContent = 'Carregar PDF';
+      }
+    });
+  }
 
   document.getElementById('btnDetailClose').addEventListener('click', closeSlide);
   if (slideOverlay) {
@@ -870,6 +1012,13 @@
       const card = document.createElement('div');
       card.className = 'client-card';
       const pwdMasked = a.password ? '••••••••' : '—';
+      const linked = Array.isArray(a.linkedWebsites) ? a.linkedWebsites : [];
+      const linkedHtml = linked.length
+        ? '<div class="client-row"><span><strong>Websites:</strong> ' +
+          linked.map(function (w) {
+            return escapeHtml(w.domain || w.name || w.id);
+          }).join(', ') + '</span></div>'
+        : '';
       card.innerHTML =
         '<div class="client-card-top">' +
           '<div class="client-name">' + escapeHtml(a.emailOrUsername) + '</div>' +
@@ -880,7 +1029,8 @@
           (a.password ? '<button type="button" class="admin-btn admin-btn--sm btn-reveal-pwd">Mostrar</button>' : '') +
           '</span>' +
         '</div>' +
-        (a.notes ? '<div class="client-row"><span>' + escapeHtml(a.notes) + '</span></div>' : '') +
+        linkedHtml +
+        '<div class="client-row"><span><strong>Notas:</strong> ' + (a.notes ? escapeHtml(a.notes) : '—') + '</span></div>' +
         '<div class="client-meta">' + formatDateTime(a.updatedAt || a.createdAt) + '</div>' +
         '<div class="client-actions">' +
           '<button type="button" class="admin-btn admin-btn--sm btn-edit-account" data-id="' + escapeHtml(a.id) + '">Editar</button>' +
@@ -900,10 +1050,31 @@
     }
   }
 
+  function syncAccountTypeCustomUI() {
+    const sel = document.getElementById('afType');
+    const wrap = document.getElementById('afTypeCustomWrap');
+    if (!sel || !wrap) return;
+    if (sel.value === '__custom') {
+      wrap.classList.remove('hidden');
+    } else {
+      wrap.classList.add('hidden');
+    }
+  }
+
   function openAccountForm(account) {
     document.getElementById('accountFormTitle').textContent = account ? 'Editar conta' : 'Nova conta';
     document.getElementById('afId').value = account ? account.id : '';
-    document.getElementById('afType').value = account ? account.type : 'google';
+    const known = ['google','microsoft','github','cloudflare','cloudinary','facebook','instagram','x','other'];
+    const t = account ? (account.type || 'google') : 'google';
+    const sel = document.getElementById('afType');
+    if (account && known.indexOf(t) === -1) {
+      sel.value = '__custom';
+      document.getElementById('afTypeCustom').value = t;
+    } else {
+      sel.value = t;
+      document.getElementById('afTypeCustom').value = '';
+    }
+    syncAccountTypeCustomUI();
     document.getElementById('afEmail').value = account ? account.emailOrUsername : '';
     document.getElementById('afPassword').value = account ? (account.password || '') : '';
     document.getElementById('afPassword').type = 'password';
@@ -922,11 +1093,19 @@
     inp.type = inp.type === 'password' ? 'text' : 'password';
   });
 
+  const afTypeSel = document.getElementById('afType');
+  if (afTypeSel) afTypeSel.addEventListener('change', syncAccountTypeCustomUI);
+
   document.getElementById('accountForm').addEventListener('submit', async function (e) {
     e.preventDefault();
     const id = document.getElementById('afId').value;
+    let typeVal = document.getElementById('afType').value;
+    if (typeVal === '__custom') {
+      typeVal = document.getElementById('afTypeCustom').value.trim().toLowerCase();
+      if (!typeVal) { alert('Indique o tipo personalizado.'); return; }
+    }
     const body = {
-      type: document.getElementById('afType').value,
+      type: typeVal,
       emailOrUsername: document.getElementById('afEmail').value.trim(),
       password: document.getElementById('afPassword').value,
       notes: document.getElementById('afNotes').value.trim(),
@@ -1020,8 +1199,15 @@
 
   /* ---- Websites ---- */
 
+  let websiteFilter = 'all';
+
   function filteredWebsites() {
     let list = websitesCache.slice();
+    if (websiteFilter === 'updates') {
+      list = list.filter(function (w) { return String(w.updates || '').trim().length > 0; });
+    } else if (websiteFilter === 'active' || websiteFilter === 'paused' || websiteFilter === 'archived') {
+      list = list.filter(function (w) { return w.status === websiteFilter; });
+    }
     if (websitesSearchQ) {
       const q = websitesSearchQ.toLowerCase();
       list = list.filter(function (w) {
@@ -1033,6 +1219,19 @@
       });
     }
     return list;
+  }
+
+  const websiteFiltersEl = document.getElementById('websiteFilters');
+  if (websiteFiltersEl) {
+    websiteFiltersEl.addEventListener('click', function (e) {
+      const chip = e.target.closest('.filter-chip');
+      if (!chip) return;
+      websiteFilter = chip.getAttribute('data-wfilter') || 'all';
+      websiteFiltersEl.querySelectorAll('.filter-chip').forEach(function (el) {
+        el.classList.toggle('active', el === chip);
+      });
+      renderWebsites();
+    });
   }
 
   function fillAccountSelects() {

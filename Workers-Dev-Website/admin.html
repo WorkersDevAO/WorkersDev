@@ -426,7 +426,8 @@
           <div class="summary-card"><div class="label">Clientes</div><div class="value" id="sumTotal">—</div></div>
           <div class="summary-card"><div class="label">Activos</div><div class="value" id="sumActive">—</div></div>
           <div class="summary-card"><div class="label">Em atraso</div><div class="value" id="sumOverdue">—</div></div>
-          <div class="summary-card"><div class="label">Esperado este mês</div><div class="value" id="sumExpected">—</div></div>
+          <div class="summary-card"><div class="label">Este mês</div><div class="value" id="sumExpectedMonth" style="font-size:0.95rem;">—</div></div>
+          <div class="summary-card"><div class="label">Este ano</div><div class="value" id="sumExpectedYear" style="font-size:0.95rem;">—</div></div>
         </div>
 
         <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;margin-bottom:1rem;">
@@ -501,6 +502,13 @@
           <button type="button" class="admin-btn admin-btn--solid" id="btnNewWebsite">+ Novo website</button>
           <button type="button" class="admin-btn" id="btnExportWebsites">Exportar CSV</button>
           <input type="search" id="websitesSearch" placeholder="Pesquisar nome ou domínio…" style="flex:1;min-width:160px;padding:0.45rem 0.75rem;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:rgba(0,0,0,0.2);color:#fff;font-size:0.9rem;">
+        </div>
+        <div class="filter-row" style="margin-bottom:1rem;" id="websiteFilters">
+          <button type="button" class="filter-chip active" data-wfilter="all">Todos</button>
+          <button type="button" class="filter-chip" data-wfilter="active">Active</button>
+          <button type="button" class="filter-chip" data-wfilter="paused">Paused</button>
+          <button type="button" class="filter-chip" data-wfilter="archived">Archived</button>
+          <button type="button" class="filter-chip" data-wfilter="updates">Com updates</button>
         </div>
         <p class="admin-meta" id="websitesMeta">A carregar…</p>
         <div class="admin-empty hidden" id="websitesEmpty">Ainda não há websites.</div>
@@ -618,7 +626,7 @@
             <div class="form-grid">
               <div class="form-field">
                 <label for="afType">Tipo *</label>
-                <select id="afType" required>
+                <select id="afType">
                   <option value="google">Google</option>
                   <option value="microsoft">Microsoft</option>
                   <option value="github">GitHub</option>
@@ -628,7 +636,12 @@
                   <option value="instagram">Instagram</option>
                   <option value="x">X</option>
                   <option value="other">Outro</option>
+                  <option value="__custom">Personalizado…</option>
                 </select>
+              </div>
+              <div class="form-field hidden" id="afTypeCustomWrap">
+                <label for="afTypeCustom">Tipo personalizado *</label>
+                <input type="text" id="afTypeCustom" placeholder="ex. vercel, namecheap, hostinger">
               </div>
               <div class="form-field">
                 <label for="afEmail">E-mail / utilizador *</label>
@@ -794,6 +807,60 @@
           </form>
         </div>
 
+
+<div class="admin-form-panel hidden" id="periodFormPanel" aria-hidden="true">
+  <div class="form-panel-header">
+    <h2 id="periodFormTitle">Editar período</h2>
+    <button type="button" class="admin-btn admin-btn--sm form-panel-close" data-close-form="periodFormPanel" aria-label="Fechar">✕</button>
+  </div>
+  <form id="periodForm">
+    <input type="hidden" id="pfPeriodId">
+    <input type="hidden" id="pfPeriodAction" value="edit">
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="pfPeriodStart">Início *</label>
+        <input type="date" id="pfPeriodStart" required>
+      </div>
+      <div class="form-field">
+        <label for="pfPeriodEnd">Fim *</label>
+        <input type="date" id="pfPeriodEnd" required>
+      </div>
+      <div class="form-field">
+        <label for="pfPeriodAmount">Valor (Kz) *</label>
+        <input type="number" id="pfPeriodAmount" min="1" step="1" required>
+      </div>
+      <div class="form-field">
+        <label for="pfPeriodStatus">Estado</label>
+        <select id="pfPeriodStatus">
+          <option value="pending">Pendente</option>
+          <option value="paid">Pago</option>
+          <option value="cancelled">Cancelado</option>
+        </select>
+      </div>
+      <div class="form-field">
+        <label for="pfPeriodInvoice">Nº fatura</label>
+        <input type="number" id="pfPeriodInvoice" min="1" step="1">
+      </div>
+      <div class="form-field full">
+        <label for="pfPeriodNote">Nota</label>
+        <textarea id="pfPeriodNote" placeholder="Nota do período…"></textarea>
+      </div>
+      <div class="form-field full">
+        <label for="pfPeriodPdf">PDF (link Cloudinary)</label>
+        <input type="url" id="pfPeriodPdf" placeholder="https://res.cloudinary.com/…">
+        <div style="margin-top:0.4rem;display:flex;gap:0.4rem;flex-wrap:wrap;">
+          <input type="file" id="pfPeriodPdfFile" accept="application/pdf" style="font-size:0.85rem;">
+          <button type="button" class="admin-btn admin-btn--sm" id="btnUploadPeriodPdf">Carregar PDF</button>
+        </div>
+      </div>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="admin-btn admin-btn--solid">Guardar</button>
+      <button type="button" class="admin-btn" id="pfPeriodCancel">Cancelar</button>
+    </div>
+  </form>
+</div>
+
   <!-- RIGHT SLIDE-OVER (client detail / periods) -->
   <div class="slide-overlay" id="slideOverlay"></div>
   <aside class="slide-panel" id="clientDetailPanel" aria-hidden="true">
@@ -808,6 +875,7 @@
       <div class="slide-header-actions">
         <button type="button" class="admin-btn admin-btn--sm" id="btnDetailEdit">Editar</button>
         <button type="button" class="admin-btn admin-btn--sm" id="btnDetailNext">Próximo período</button>
+        <button type="button" class="admin-btn admin-btn--sm" id="btnDetailAddPeriod">+ Período passado</button>
         <button type="button" class="admin-btn admin-btn--sm admin-btn--danger" id="btnDetailDelete">Apagar</button>
       </div>
     </div>

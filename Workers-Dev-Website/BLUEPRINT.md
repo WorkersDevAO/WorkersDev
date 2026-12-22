@@ -2,7 +2,7 @@
 
 Architecture, data model, and contracts for the marketing site + admin + API.
 
-**Last updated:** 2026-11-21
+**Last updated:** 2026-12-23
 
 ---
 
@@ -274,3 +274,40 @@ These can sit on top of the existing data without schema breakage.
 | Admin UI | `admin.html`, `admin.js` |
 | API + persistence | `worker/worker.js`, `worker/wrangler.toml` |
 | Docs | `README.md`, `BLUEPRINT.md` |
+
+
+---
+
+## 11. D1 migration (2026-12-23)
+
+Primary storage is **D1** (`binding: DB`). KV (`LEADS`) is retained only for one-shot import.
+
+### Schema
+See `worker/migrations/0001_init.sql`.
+
+Tables: `meta`, `leads`, `accounts`, `grok_accounts`, `websites`, `clients`, `payment_periods`, `pending_clients`.
+
+`payment_periods` is normalized (no longer embedded JSON on clients). Optional `pdf_url` / `pdf_name` on periods.
+
+### New / changed endpoints
+| Method | Path | Notes |
+|--------|------|-------|
+| POST | `/migrate/kv-to-d1` | One-shot import from KV → D1 (idempotent `INSERT OR IGNORE`) |
+| POST | `/upload/sign` | Cloudinary signed upload params (admin auth) |
+| GET | `/clients` | Summary now includes `confirmedThisMonth`, `expectedThisYear`, `confirmedThisYear` |
+| GET | `/accounts` | Cloudflare/GitHub/Cloudinary accounts include `linkedWebsites[]` |
+| POST | `/clients/period` | `edit` / `add` accept `pdfUrl`, `pdfName` |
+
+### Account types
+Free-text `type` allowed (not limited to the original enum).
+
+### Deploy checklist
+1. `npx wrangler d1 create workersdev-db` → put `database_id` in `wrangler.toml`
+2. `npx wrangler d1 migrations apply workersdev-db --remote`
+3. Set secrets: `ADMIN_PASSWORD`, `RESEND_API_KEY`, `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
+4. Deploy worker
+5. `POST /migrate/kv-to-d1` with admin header once
+6. Verify counts in admin UI
+
+### Cloudinary preset
+Signed preset (e.g. `workersdev_invoices`), folder `workersdev/invoices`, resource type raw/auto, PDF allowed.
