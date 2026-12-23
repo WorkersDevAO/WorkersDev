@@ -2,9 +2,17 @@
 <html lang="pt">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex,nofollow">
-  <title>Portal do Cliente — Workers Dev</title>
+  <meta name="theme-color" content="#0b1f5c">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Devchat">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
+  <title>Devchat — Workers Dev</title>
   <style>
     :root {
       --bg: #0b1f5c;
@@ -216,14 +224,64 @@
       .sidebar-nav { display: none; }
       .main { padding: 1rem 1rem 2rem; }
     }
+
+    .offline-bar {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      z-index: 100;
+      background: rgba(198, 40, 40, 0.95);
+      color: #fff;
+      text-align: center;
+      padding: 0.5rem 1rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    .install-card {
+      margin-top: 1rem;
+      padding: 0.9rem 1rem;
+      border-radius: 12px;
+      border: 1px solid rgba(107,155,255,0.35);
+      background: rgba(107,155,255,0.12);
+      font-size: 0.88rem;
+    }
+    .install-card h3 {
+      margin: 0 0 0.35rem;
+      font-size: 0.95rem;
+    }
+    .install-card p { margin: 0 0 0.65rem; color: var(--muted); font-size: 0.82rem; line-height: 1.4; }
+    .install-card ol {
+      margin: 0 0 0.65rem;
+      padding-left: 1.2rem;
+      color: var(--muted);
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }
+    .install-card .row {
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .install-card button.primary { flex: 1; min-width: 120px; }
+    .install-card button.ghost {
+      background: transparent;
+      border-color: rgba(255,255,255,0.2);
+    }
+    .sidebar-brand-text small {
+      display: block;
+      font-weight: 500;
+      font-size: 0.7rem;
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
+  <div id="offlineBar" class="offline-bar hidden">Sem ligação à internet</div>
+
   <!-- Login -->
   <div id="loginView" class="login-wrap">
     <div class="brand">
       <img src="assets/logo.png" alt="" onerror="this.style.display='none'">
-      <span>Workers Dev · Portal</span>
+      <span>Devchat</span>
     </div>
     <div class="card">
       <h1>Entrar</h1>
@@ -237,15 +295,34 @@
         <button type="submit" class="primary">Entrar</button>
       </form>
     </div>
+
+    <!-- Install / iOS instructions (login screen) -->
+    <div id="installCard" class="install-card hidden">
+      <h3>Instalar Devchat</h3>
+      <p id="installAndroidHint" class="hidden">Instale como aplicação no telemóvel ou computador.</p>
+      <div id="installAndroidActions" class="row hidden">
+        <button type="button" class="primary" id="btnInstall">Instalar app</button>
+        <button type="button" class="ghost" id="btnInstallDismiss">Agora não</button>
+      </div>
+      <div id="installIosHint" class="hidden">
+        <p>No iPhone / iPad (Safari):</p>
+        <ol>
+          <li>Toque no botão <strong>Partilhar</strong> (quadrado com seta para cima).</li>
+          <li>Deslize e escolha <strong>Adicionar ao Ecrã Principal</strong>.</li>
+          <li>Confirme <strong>Adicionar</strong> — Devchat abre como app.</li>
+        </ol>
+        <button type="button" class="ghost" id="btnIosDismiss">Fechar</button>
+      </div>
+    </div>
   </div>
 
   <!-- Dashboard -->
   <div id="dashView" class="shell hidden">
     <aside class="sidebar">
       <div class="sidebar-brand">
-        <img src="assets/logo.png" alt="Workers Dev" onerror="this.style.display='none'">
+        <img src="assets/logo.png" alt="Devchat" onerror="this.style.display='none'">
         <div>
-          <div class="sidebar-brand-text">Workers Dev</div>
+          <div class="sidebar-brand-text">Devchat <small>Workers Dev</small></div>
           <div class="sidebar-brand-sub">Portal do cliente</div>
         </div>
       </div>
@@ -453,6 +530,103 @@
     setToken('');
     showLogin();
   });
+
+  /* ---------- PWA: offline bar, install, iOS tips, service worker ---------- */
+  const offlineBar = document.getElementById('offlineBar');
+  function syncOnline() {
+    if (navigator.onLine) offlineBar.classList.add('hidden');
+    else offlineBar.classList.remove('hidden');
+  }
+  window.addEventListener('online', syncOnline);
+  window.addEventListener('offline', syncOnline);
+  syncOnline();
+
+  const DISMISS_KEY = 'devchat_install_dismissed';
+  const installCard = document.getElementById('installCard');
+  const installAndroidHint = document.getElementById('installAndroidHint');
+  const installAndroidActions = document.getElementById('installAndroidActions');
+  const installIosHint = document.getElementById('installIosHint');
+  let deferredPrompt = null;
+
+  function isStandalone() {
+    return window.matchMedia('(display-mode: standalone)').matches
+      || window.navigator.standalone === true;
+  }
+  function isIos() {
+    const ua = window.navigator.userAgent || '';
+    return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+  function isSafari() {
+    const ua = window.navigator.userAgent || '';
+    return /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|Chrome|Android/.test(ua);
+  }
+
+  function showInstallUI() {
+    if (isStandalone() || localStorage.getItem(DISMISS_KEY) === '1') {
+      installCard.classList.add('hidden');
+      return;
+    }
+    installCard.classList.remove('hidden');
+    if (isIos()) {
+      installIosHint.classList.remove('hidden');
+      installAndroidHint.classList.add('hidden');
+      installAndroidActions.classList.add('hidden');
+    } else if (deferredPrompt) {
+      installAndroidHint.classList.remove('hidden');
+      installAndroidActions.classList.remove('hidden');
+      installIosHint.classList.add('hidden');
+    } else {
+      // Desktop Chrome may fire later; still show iOS-style tip only on iOS
+      installCard.classList.add('hidden');
+    }
+  }
+
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault();
+    deferredPrompt = e;
+    if (!isStandalone() && localStorage.getItem(DISMISS_KEY) !== '1') {
+      installCard.classList.remove('hidden');
+      installAndroidHint.classList.remove('hidden');
+      installAndroidActions.classList.remove('hidden');
+      installIosHint.classList.add('hidden');
+    }
+  });
+
+  window.addEventListener('appinstalled', function () {
+    deferredPrompt = null;
+    installCard.classList.add('hidden');
+    localStorage.setItem(DISMISS_KEY, '1');
+  });
+
+  const btnInstall = document.getElementById('btnInstall');
+  if (btnInstall) {
+    btnInstall.addEventListener('click', async function () {
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      try { await deferredPrompt.userChoice; } catch (_) {}
+      deferredPrompt = null;
+      installCard.classList.add('hidden');
+    });
+  }
+  function dismissInstall() {
+    localStorage.setItem(DISMISS_KEY, '1');
+    installCard.classList.add('hidden');
+  }
+  const btnInstallDismiss = document.getElementById('btnInstallDismiss');
+  const btnIosDismiss = document.getElementById('btnIosDismiss');
+  if (btnInstallDismiss) btnInstallDismiss.addEventListener('click', dismissInstall);
+  if (btnIosDismiss) btnIosDismiss.addEventListener('click', dismissInstall);
+
+  // Show iOS instructions on first visit (Safari / iOS)
+  if (isIos() && !isStandalone()) {
+    showInstallUI();
+  }
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(function (err) {
+      console.warn('SW register failed', err);
+    });
+  }
 
   loadMe();
 })();
