@@ -11,7 +11,7 @@ id = "635d03909a9e41219cf309b7814e42c0"
 [[d1_databases]]
 binding = "DB"
 database_name = "workersdev-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "3dda04fe-7c76-4315-9af0-65b7ccfb0638"
 migrations_dir = "migrations"
 
 # Secrets (already set on this Worker if you ran secret put earlier on the correct account):
