@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Portal do Cliente — Workers Dev</title>
+  <style>
+    :root {
+      --bg: #0b1f5c;
+      --card: rgba(20, 52, 138, 0.55);
+      --border: rgba(255,255,255,0.12);
+      --text: #f4f7fc;
+      --muted: rgba(244,247,252,0.55);
+      --accent: #6b9bff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(ellipse at top, #14348a 0%, var(--bg) 55%);
+      color: var(--text);
+    }
+    .wrap { max-width: 720px; margin: 0 auto; padding: 2rem 1rem 3rem; }
+    .brand { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 1.5rem; }
+    .brand img { width: 36px; height: 36px; border-radius: 8px; }
+    .brand span { font-weight: 700; font-size: 1.1rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.4rem 1.5rem;
+    }
+    h1 { margin: 0 0 0.35rem; font-size: 1.35rem; }
+    .muted { color: var(--muted); font-size: 0.9rem; }
+    label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.3rem; }
+    input {
+      width: 100%;
+      padding: 0.6rem 0.75rem;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.2);
+      background: rgba(0,0,0,0.2);
+      color: #fff;
+      font-size: 0.95rem;
+      margin-bottom: 0.85rem;
+    }
+    button, .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.55rem 1rem;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.2);
+      background: rgba(107,155,255,0.25);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      font-size: 0.9rem;
+    }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #0b1f5c; }
+    .error { background: rgba(198,40,40,0.25); border: 1px solid rgba(198,40,40,0.5); color: #ffcdd2; padding: 0.65rem 0.85rem; border-radius: 8px; margin-bottom: 0.85rem; font-size: 0.88rem; }
+    .topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 1rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { padding: 0.55rem 0.4rem; border-bottom: 1px solid rgba(255,255,255,0.08); text-align: left; }
+    th { color: var(--muted); font-weight: 500; font-size: 0.75rem; }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.45rem;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+    }
+    .badge--paid { background: rgba(46,125,50,0.35); color: #a5d6a7; }
+    .badge--pending { background: rgba(255,193,7,0.2); color: #ffe082; }
+    .badge--overdue { background: rgba(198,40,40,0.3); color: #ef9a9a; }
+    .badge--cancelled { background: rgba(255,255,255,0.1); color: var(--muted); }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand">
+      <img src="assets/logo.png" alt="" onerror="this.style.display='none'">
+      <span>Workers Dev · Portal</span>
+    </div>
+
+    <div id="loginView" class="card">
+      <h1>Entrar</h1>
+      <p class="muted" style="margin:0 0 1rem;">Aceda aos seus períodos e faturas.</p>
+      <div id="loginError" class="error hidden"></div>
+      <form id="loginForm">
+        <label for="username">Utilizador</label>
+        <input id="username" name="username" autocomplete="username" required>
+        <label for="password">Palavra-passe</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit" class="primary">Entrar</button>
+      </form>
+    </div>
+
+    <div id="dashView" class="hidden">
+      <div class="topbar">
+        <div>
+          <h1 id="clientName">—</h1>
+          <p class="muted" id="clientMeta">—</p>
+        </div>
+        <button type="button" id="btnLogout">Sair</button>
+      </div>
+      <div class="card">
+        <p class="muted" style="margin:0 0 0.75rem;">Períodos de manutenção</p>
+        <div id="periodsEmpty" class="muted hidden">Sem períodos.</div>
+        <div style="overflow-x:auto;">
+          <table id="periodsTable" class="hidden">
+            <thead>
+              <tr>
+                <th>Período</th>
+                <th>Valor</th>
+                <th>Estado</th>
+                <th>Fatura</th>
+              </tr>
+            </thead>
+            <tbody id="periodsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+(function () {
+  const API_BASE = 'https://workersdev-contact-api.workersdevao.workers.dev';
+  const TOKEN_KEY = 'wd_portal_token';
+
+  const loginView = document.getElementById('loginView');
+  const dashView = document.getElementById('dashView');
+  const loginError = document.getElementById('loginError');
+  const loginForm = document.getElementById('loginForm');
+
+  function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
+  function setToken(t) {
+    if (t) localStorage.setItem(TOKEN_KEY, t);
+    else localStorage.removeItem(TOKEN_KEY);
+  }
+
+  function money(n) {
+    return 'Kz ' + Number(n || 0).toLocaleString('pt-AO', { maximumFractionDigits: 0 });
+  }
+  function fmtDate(iso) {
+    if (!iso) return '—';
+    const p = String(iso).slice(0, 10).split('-');
+    return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : iso;
+  }
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+  function badge(status) {
+    const map = { paid: 'badge--paid', pending: 'badge--pending', overdue: 'badge--overdue', cancelled: 'badge--cancelled' };
+    const labels = { paid: 'Pago', pending: 'Pendente', overdue: 'Em atraso', cancelled: 'Cancelado' };
+    return '<span class="badge ' + (map[status] || 'badge--pending') + '">' + escapeHtml(labels[status] || status) + '</span>';
+  }
+
+  function showLogin(msg) {
+    loginView.classList.remove('hidden');
+    dashView.classList.add('hidden');
+    if (msg) {
+      loginError.textContent = msg;
+      loginError.classList.remove('hidden');
+    } else {
+      loginError.classList.add('hidden');
+    }
+  }
+
+  function showDash() {
+    loginView.classList.add('hidden');
+    dashView.classList.remove('hidden');
+  }
+
+  async function loadMe() {
+    const token = getToken();
+    if (!token) { showLogin(); return; }
+    try {
+      const res = await fetch(API_BASE + '/portal/me', {
+        headers: { Authorization: 'Bearer ' + token },
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setToken('');
+        showLogin(data.error || 'Sessão expirada');
+        return;
+      }
+      renderClient(data.client);
+      showDash();
+    } catch (e) {
+      showLogin('Erro de rede');
+    }
+  }
+
+  function renderClient(client) {
+    document.getElementById('clientName').textContent = client.name || '—';
+    document.getElementById('clientMeta').textContent =
+      (client.plan ? client.plan + ' · ' : '') + (client.website || '');
+
+    const periods = (client.periods || []).slice().sort(function (a, b) {
+      return String(b.periodEnd).localeCompare(String(a.periodEnd));
+    });
+    const empty = document.getElementById('periodsEmpty');
+    const table = document.getElementById('periodsTable');
+    const body = document.getElementById('periodsBody');
+    body.innerHTML = '';
+    if (!periods.length) {
+      empty.classList.remove('hidden');
+      table.classList.add('hidden');
+      return;
+    }
+    empty.classList.add('hidden');
+    table.classList.remove('hidden');
+    periods.forEach(function (p) {
+      const tr = document.createElement('tr');
+      let fatura = '—';
+      if (p.pdfUrl) {
+        fatura = '<a class="btn" href="' + escapeHtml(p.pdfUrl) + '" target="_blank" rel="noopener">PDF</a>';
+      } else if (p.invoiceNumber) {
+        fatura = '#' + escapeHtml(String(p.invoiceNumber));
+      }
+      tr.innerHTML =
+        '<td>' + fmtDate(p.periodStart) + ' → ' + fmtDate(p.periodEnd) + '</td>' +
+        '<td>' + money(p.amount) + '</td>' +
+        '<td>' + badge(p.status) + '</td>' +
+        '<td>' + fatura + '</td>';
+      body.appendChild(tr);
+    });
+  }
+
+  loginForm.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    loginError.classList.add('hidden');
+    const username = document.getElementById('username').value.trim();
+    const password = document.getElementById('password').value;
+    try {
+      const res = await fetch(API_BASE + '/portal/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username, password: password }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        loginError.textContent = data.error || 'Falha no login';
+        loginError.classList.remove('hidden');
+        return;
+      }
+      setToken(data.token);
+      await loadMe();
+    } catch (err) {
+      loginError.textContent = 'Erro de rede';
+      loginError.classList.remove('hidden');
+    }
+  });
+
+  document.getElementById('btnLogout').addEventListener('click', async function () {
+    const token = getToken();
+    try {
+      if (token) {
+        await fetch(API_BASE + '/portal/logout', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token },
+        });
+      }
+    } catch (_) {}
+    setToken('');
+    showLogin();
+  });
+
+  loadMe();
+})();
+  </script>
+</body>
+</html>

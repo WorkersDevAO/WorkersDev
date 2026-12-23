@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Fatura — Workers Dev</title>
+  <style>
+    :root {
+      --blue: #14348a;
+      --blue-soft: #1e4bb8;
+      --ink: #1a1a2e;
+      --muted: #5a6270;
+      --line: #d8dee9;
+      --bg: #f4f6fb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .page {
+      max-width: 800px;
+      margin: 1.5rem auto;
+      background: #fff;
+      border: 1px solid var(--line);
+      box-shadow: 0 8px 30px rgba(20,52,138,0.08);
+      position: relative;
+      overflow: hidden;
+    }
+    .ribbon {
+      position: absolute;
+      top: 22px;
+      right: -38px;
+      background: #c62828;
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.72rem;
+      letter-spacing: 0.06em;
+      padding: 0.35rem 2.8rem;
+      transform: rotate(35deg);
+      box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+    }
+    .ribbon.paid { background: #2e7d32; }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      gap: 1.5rem;
+      padding: 1.75rem 1.75rem 1.25rem;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+    }
+    .brand img { width: 42px; height: 42px; border-radius: 8px; }
+    .brand-name { font-weight: 700; font-size: 1.15rem; color: var(--blue); }
+    .company {
+      text-align: right;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .company strong { display: block; color: var(--ink); font-size: 0.95rem; margin-bottom: 0.2rem; }
+    .bank {
+      margin: 0 1.75rem;
+      padding: 0.85rem 1rem;
+      background: #f7f9fc;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.25rem 1rem;
+    }
+    .meta {
+      margin: 1.25rem 1.75rem 0;
+      padding: 0.9rem 1rem;
+      background: linear-gradient(90deg, #e8eefc, #f4f7ff);
+      border-radius: 10px;
+      border: 1px solid #c9d6f5;
+    }
+    .meta h1 { margin: 0 0 0.25rem; font-size: 1.15rem; color: var(--blue); }
+    .meta .date { color: var(--muted); font-size: 0.85rem; }
+    .bill-to {
+      margin: 1.25rem 1.75rem;
+    }
+    .bill-to .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.35rem; }
+    .bill-to .name { font-weight: 700; font-size: 1.05rem; }
+    .bill-to .line { color: var(--muted); font-size: 0.88rem; }
+    table {
+      width: calc(100% - 3.5rem);
+      margin: 0 1.75rem 1.25rem;
+      border-collapse: collapse;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 0.65rem 0.75rem;
+      text-align: left;
+    }
+    th { background: #eef2f9; font-size: 0.8rem; color: var(--muted); }
+    td.num, th.num { text-align: right; white-space: nowrap; }
+    tfoot td { font-weight: 600; }
+    tfoot tr.total td { background: #f7f9fc; font-size: 1rem; }
+    .section-title {
+      margin: 0 1.75rem 0.5rem;
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+    .footer {
+      margin-top: 1.5rem;
+      padding: 0.85rem 1.75rem;
+      border-top: 1px solid var(--line);
+      font-size: 0.75rem;
+      color: var(--muted);
+      text-align: center;
+    }
+    .toolbar {
+      max-width: 800px;
+      margin: 1rem auto 0;
+      display: flex;
+      gap: 0.5rem;
+      justify-content: flex-end;
+    }
+    .toolbar button {
+      border: 1px solid var(--line);
+      background: #fff;
+      padding: 0.5rem 1rem;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .toolbar button.primary {
+      background: var(--blue);
+      color: #fff;
+      border-color: var(--blue);
+    }
+    .error {
+      max-width: 800px;
+      margin: 2rem auto;
+      padding: 1rem 1.25rem;
+      background: #ffebee;
+      color: #b71c1c;
+      border-radius: 8px;
+    }
+    .loading { text-align: center; padding: 3rem; color: var(--muted); }
+    @media print {
+      body { background: #fff; }
+      .toolbar { display: none; }
+      .page { margin: 0; border: none; box-shadow: none; max-width: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button type="button" class="primary" id="btnPrint">Imprimir / Guardar PDF</button>
+  </div>
+  <div id="app" class="loading">A carregar fatura…</div>
+  <script>
+(function () {
+  const API_BASE = 'https://workersdev-contact-api.workersdevao.workers.dev';
+  const params = new URLSearchParams(location.search);
+  const clientId = params.get('clientId') || '';
+  const periodId = params.get('periodId') || '';
+  const app = document.getElementById('app');
+
+  function getPwd() {
+    return sessionStorage.getItem('wd_admin_pwd') || localStorage.getItem('wd_admin_pwd') || '';
+  }
+
+  function money(n) {
+    return 'Kz ' + Number(n || 0).toLocaleString('pt-AO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return '—';
+    const p = String(iso).slice(0, 10).split('-');
+    if (p.length !== 3) return iso;
+    return p[2] + '/' + p[1] + '/' + p[0];
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  document.getElementById('btnPrint').addEventListener('click', function () { window.print(); });
+
+  async function load() {
+    if (!clientId || !periodId) {
+      app.className = 'error';
+      app.textContent = 'Parâmetros em falta (clientId, periodId).';
+      return;
+    }
+    const pwd = getPwd();
+    if (!pwd) {
+      app.className = 'error';
+      app.innerHTML = 'Sessão de admin em falta. Abra o <a href="admin.html">admin</a>, faça login, e volte a abrir a fatura.';
+      return;
+    }
+    try {
+      const res = await fetch(
+        API_BASE + '/invoice?clientId=' + encodeURIComponent(clientId) + '&periodId=' + encodeURIComponent(periodId),
+        { headers: { 'X-Admin-Password': pwd } }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || res.statusText);
+      render(data.invoice);
+    } catch (e) {
+      app.className = 'error';
+      app.textContent = 'Erro ao carregar: ' + (e.message || e);
+    }
+  }
+
+  function render(inv) {
+    const paid = inv.status === 'paid';
+    const c = inv.client || {};
+    const domain = (c.website || '').replace(/^https?:\/\//, '');
+    const desc = 'Gestão de sites' + (domain ? ' - www.' + domain.replace(/^www\./, '') : '') +
+      ' - 1 mês<br>(' + fmtDate(inv.periodStart) + ' - ' + fmtDate(inv.periodEnd) + ')';
+    const today = new Date().toISOString().slice(0, 10);
+
+    app.className = 'page';
+    app.innerHTML =
+      '<div class="ribbon' + (paid ? ' paid' : '') + '">' + (paid ? 'PAGO' : 'POR PAGAR') + '</div>' +
+      '<div class="header">' +
+        '<div class="brand">' +
+          '<img src="assets/logo.png" alt="Workers Dev" onerror="this.style.display=\'none\'">' +
+          '<div class="brand-name">Workers Dev</div>' +
+        '</div>' +
+        '<div class="company">' +
+          '<strong>Workers Dev</strong>' +
+          'Luanda · Angola<br>' +
+          'WhatsApp: 943 278 361<br>' +
+          'E-mail: workersdevao@gmail.com<br>' +
+          'Website: workersdevangola.pages.dev' +
+        '</div>' +
+      '</div>' +
+      '<div class="bank" style="margin-top:1rem;">' +
+        '<div>Banco: <strong>BCI</strong></div>' +
+        '<div>Beneficiário: <strong>Inácio Muginga</strong></div>' +
+        '<div>Conta: <strong>6006482610001</strong></div>' +
+        '<div>IBAN: <strong>AO06 0005 0000 6006 4821 0197</strong></div>' +
+      '</div>' +
+      '<div class="meta">' +
+        '<h1>Fatura # ' + escapeHtml(inv.number != null ? inv.number : '—') + '</h1>' +
+        '<div class="date">Data de Emissão: ' + fmtDate(inv.issuedAt) + '</div>' +
+      '</div>' +
+      '<div class="bill-to">' +
+        '<div class="label">Faturado a</div>' +
+        '<div class="name">' + escapeHtml(c.name || '—') + '</div>' +
+        (c.contactName ? '<div class="line">À atenção de: ' + escapeHtml(c.contactName) + '</div>' : '') +
+        (c.address ? '<div class="line">' + escapeHtml(c.address) + '</div>' : '') +
+        '<div class="line">NIF: ' + escapeHtml(c.nif || '') + '</div>' +
+      '</div>' +
+      '<table>' +
+        '<thead><tr><th>Descrição</th><th class="num">Total</th></tr></thead>' +
+        '<tbody>' +
+          '<tr><td>' + desc + '</td><td class="num">' + money(inv.amount) + '</td></tr>' +
+        '</tbody>' +
+        '<tfoot>' +
+          '<tr><td style="text-align:right">Sub-total</td><td class="num">' + money(inv.amount) + '</td></tr>' +
+          '<tr><td style="text-align:right">Crédito</td><td class="num">' + money(0) + '</td></tr>' +
+          '<tr class="total"><td style="text-align:right">Total</td><td class="num">' + money(inv.amount) + '</td></tr>' +
+        '</tfoot>' +
+      '</table>' +
+      '<div class="section-title">Transações</div>' +
+      '<table>' +
+        '<thead><tr><th>Data</th><th>Método</th><th>Referência</th><th class="num">Valor</th></tr></thead>' +
+        '<tbody>' +
+          (paid
+            ? '<tr><td>' + fmtDate(inv.issuedAt) + '</td><td>—</td><td>—</td><td class="num">' + money(inv.amount) + '</td></tr>'
+            : '<tr><td colspan="4" style="text-align:center;color:#888">Sem transações</td></tr>') +
+          '<tr><td></td><td></td><td><strong>Balanço</strong></td><td class="num"><strong>' +
+            money(paid ? 0 : inv.amount) + '</strong></td></tr>' +
+        '</tbody>' +
+      '</table>' +
+      '<div class="footer">PDF criado em ' + fmtDate(today) + ' · Workers Dev</div>';
+  }
+
+  load();
+})();
+  </script>
+</body>
+</html>

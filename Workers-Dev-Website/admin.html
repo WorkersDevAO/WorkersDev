@@ -129,6 +129,32 @@
     .summary-card .label { font-size: 0.75rem; color: rgba(244,247,252,0.55); margin-bottom: 0.25rem; }
     .summary-card .value { font-size: 1.25rem; font-weight: 600; }
 
+    .revenue-chart {
+      display: flex; align-items: flex-end; gap: 0.45rem;
+      min-height: 88px; margin: 0 0 1rem;
+      padding: 0.75rem 0.5rem 0.25rem;
+      background: rgba(20, 52, 138, 0.35);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 10px;
+    }
+    .revenue-chart .bar-col {
+      flex: 1; display: flex; flex-direction: column; align-items: center; gap: 0.2rem;
+      min-width: 0;
+    }
+    .revenue-chart .bar-stack {
+      width: 100%; max-width: 36px; height: 56px;
+      display: flex; flex-direction: column-reverse; gap: 2px;
+    }
+    .revenue-chart .bar {
+      width: 100%; border-radius: 3px 3px 0 0; min-height: 0;
+    }
+    .revenue-chart .bar--confirmed { background: #5b9bff; }
+    .revenue-chart .bar--expected { background: rgba(255,255,255,0.18); }
+    .revenue-chart .bar-label {
+      font-size: 0.65rem; color: rgba(244,247,252,0.5);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+    }
+
     /* Filters */
     .filter-row { display: flex; flex-wrap: wrap; gap: 0.4rem; }
     .filter-chip {
@@ -428,13 +454,20 @@
           <div class="summary-card"><div class="label">Em atraso</div><div class="value" id="sumOverdue">—</div></div>
           <div class="summary-card"><div class="label">Este mês</div><div class="value" id="sumExpectedMonth" style="font-size:0.95rem;">—</div></div>
           <div class="summary-card"><div class="label">Este ano</div><div class="value" id="sumExpectedYear" style="font-size:0.95rem;">—</div></div>
+          <div class="summary-card" id="sumChurnCard" style="cursor:pointer;" title="Clientes com 2+ períodos em atraso">
+            <div class="label">Risco churn</div>
+            <div class="value" id="sumChurn">—</div>
+          </div>
         </div>
+        <div id="revenueChart" class="revenue-chart" aria-label="Receita últimos 6 meses"></div>
 
         <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;margin-bottom:1rem;">
           <button type="button" class="admin-btn admin-btn--solid" id="btnNewClient">+ Novo cliente</button>
+          <button type="button" class="admin-btn" id="btnBulkNext" title="Gera o próximo período para clientes activos com vencimento nos próximos 7 dias">Gerar próximos períodos</button>
           <div class="filter-row" style="margin:0;" id="clientFilters">
             <button type="button" class="filter-chip active" data-filter="all">Todos</button>
             <button type="button" class="filter-chip" data-filter="overdue">Em atraso</button>
+            <button type="button" class="filter-chip" data-filter="churn">Risco churn</button>
             <button type="button" class="filter-chip" data-filter="active">Activos</button>
           </div>
         </div>
@@ -608,6 +641,15 @@
                 <label for="cfNotes">Notas internas</label>
                 <textarea id="cfNotes" placeholder="Observações…"></textarea>
               </div>
+              <div class="form-field">
+                <label for="cfPortalUser">Portal utilizador</label>
+                <input type="text" id="cfPortalUser" placeholder="cliente.user" autocomplete="off">
+              </div>
+              <div class="form-field">
+                <label for="cfPortalPass">Portal palavra-passe</label>
+                <input type="password" id="cfPortalPass" placeholder="Deixar vazio para não alterar" autocomplete="new-password">
+                <span id="cfPortalPassHint" style="font-size:0.75rem;color:rgba(244,247,252,0.45);"></span>
+              </div>
             </div>
             <div class="form-actions">
               <button type="submit" class="admin-btn admin-btn--solid" id="cfSubmit">Guardar</button>
@@ -740,6 +782,10 @@
                   <option value="paused">Pausado</option>
                   <option value="archived">Arquivado</option>
                 </select>
+              </div>
+              <div class="form-field">
+                <label for="wfClient">Cliente (pagamento)</label>
+                <select id="wfClient"><option value="">— nenhum —</option></select>
               </div>
               <div class="form-field full">
                 <label for="wfUpdates">Updates / Pendências</label>

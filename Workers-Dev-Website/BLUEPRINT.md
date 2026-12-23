@@ -255,13 +255,11 @@ UI: summary strip, filters (Todos / Disponíveis / Em cooldown), live countdown,
 
 ## 9. Out of scope (planned later)
 
-- Automatic WhatsApp / Gmail invoice messages  
-- PDF invoice generation  
-- Public client portal  
+- Automatic WhatsApp / Gmail payment reminders  
+- Binary PDF generation / Cloudinary auto-upload on mark paid  
 - Background cron for overdue (currently computed on read)  
 - Live API sync with GitHub / Cloudflare / Cloudinary  
-
-These can sit on top of the existing data without schema breakage.
+- Multi-admin users / audit log  
 
 ---
 
@@ -272,6 +270,8 @@ These can sit on top of the existing data without schema breakage.
 | Marketing page | `index.html`, `styles.css`, `script.js` |
 | Contact form page | `contacto.html` |
 | Admin UI | `admin.html`, `admin.js` |
+| Invoice print page | `invoice.html` |
+| Client portal | `portal.html` |
 | API + persistence | `worker/worker.js`, `worker/wrangler.toml` |
 | Docs | `README.md`, `BLUEPRINT.md` |
 
@@ -311,3 +311,42 @@ Free-text `type` allowed (not limited to the original enum).
 
 ### Cloudinary preset
 Signed preset (e.g. `workersdev_invoices`), folder `workersdev/invoices`, resource type raw/auto, PDF allowed.
+
+---
+
+## 12. Growth features (2026-12-23)
+
+Migration: `worker/migrations/0002_growth.sql`
+
+### Schema additions
+- `websites.client_id` → optional FK to `clients` (ON DELETE SET NULL)
+- `clients.portal_username`, `clients.portal_password_hash` (PBKDF2 via Web Crypto)
+- `portal_sessions` (token, client_id, expires_at)
+
+### Endpoints
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| POST | `/clients/period` | admin | action `bulk_next` `{ withinDays?: 7 }` |
+| GET | `/invoice?clientId=&periodId=` | admin | JSON for print page |
+| POST | `/portal/login` | none | `{ username, password }` → token (7d) |
+| GET | `/portal/me` | Bearer | client + periods (read-only) |
+| POST | `/portal/logout` | Bearer | invalidate session |
+
+### Summary extras (`GET /clients`)
+- `churnRisk` — clients with ≥2 overdue periods
+- `monthlySeries` — last 6 months `{ month, confirmed, expected }`
+
+### Admin UX
+- Revenue strip + CSS bar chart; filter **Risco churn**
+- **Gerar próximos períodos** (bulk next, 7 days)
+- Website form: link to paying client
+- Client form: portal username / password
+- Period row: **Fatura** → `invoice.html` (print / Save as PDF)
+
+### Deploy
+```bash
+cd worker
+npx wrangler d1 migrations apply workersdev-db --remote
+npx wrangler deploy
+```
+Then hard-refresh admin / deploy Pages for static files (`invoice.html`, `portal.html`).

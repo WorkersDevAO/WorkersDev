@@ -403,6 +403,7 @@
     document.getElementById('sumOverdue').textContent = summary.overdue != null ? summary.overdue : '—';
     const monthEl = document.getElementById('sumExpectedMonth');
     const yearEl = document.getElementById('sumExpectedYear');
+    const churnEl = document.getElementById('sumChurn');
     if (monthEl) {
       const confM = summary.confirmedThisMonth != null ? summary.confirmedThisMonth : 0;
       const expM = summary.expectedThisMonth != null ? summary.expectedThisMonth : 0;
@@ -415,12 +416,50 @@
       yearEl.textContent = formatMoney(confY) + ' / ' + formatMoney(expY);
       yearEl.title = 'Confirmado / Esperado este ano';
     }
+    if (churnEl) {
+      churnEl.textContent = summary.churnRisk != null ? summary.churnRisk : '0';
+    }
+    renderRevenueChart(summary.monthlySeries || []);
+  }
+
+  function renderRevenueChart(series) {
+    const el = document.getElementById('revenueChart');
+    if (!el) return;
+    if (!series.length) {
+      el.innerHTML = '<span style="font-size:0.8rem;color:rgba(244,247,252,0.45);padding:0.5rem;">Sem dados de receita</span>';
+      return;
+    }
+    let max = 1;
+    series.forEach(function (s) {
+      const t = (Number(s.confirmed) || 0) + (Number(s.expected) || 0);
+      if (t > max) max = t;
+    });
+    el.innerHTML = series.map(function (s) {
+      const conf = Number(s.confirmed) || 0;
+      const exp = Number(s.expected) || 0;
+      const confH = Math.round((conf / max) * 56);
+      const expH = Math.round((exp / max) * 56);
+      const label = (s.month || '').slice(5) || s.month;
+      return (
+        '<div class="bar-col" title="' + escapeHtml(s.month) +
+          ': confirmado ' + formatMoney(conf) + ' · esperado ' + formatMoney(exp) + '">' +
+          '<div class="bar-stack">' +
+            (expH ? '<div class="bar bar--expected" style="height:' + expH + 'px"></div>' : '') +
+            (confH ? '<div class="bar bar--confirmed" style="height:' + confH + 'px"></div>' : '') +
+          '</div>' +
+          '<div class="bar-label">' + escapeHtml(label) + '</div>' +
+        '</div>'
+      );
+    }).join('');
   }
 
   function filteredClients() {
     if (currentFilter === 'all') return clientsCache;
     if (currentFilter === 'overdue') {
       return clientsCache.filter(function (c) { return c.overdueCount > 0; });
+    }
+    if (currentFilter === 'churn') {
+      return clientsCache.filter(function (c) { return (c.overdueCount || 0) >= 2; });
     }
     if (currentFilter === 'active') {
       return clientsCache.filter(function (c) { return c.status === 'active'; });
@@ -503,6 +542,8 @@
     document.getElementById('cfId').value = '';
     document.getElementById('cfStatus').value = 'active';
     document.getElementById('cfStartDate').value = new Date().toISOString().slice(0, 10);
+    const portalHint = document.getElementById('cfPortalPassHint');
+    if (portalHint) portalHint.textContent = 'Defina utilizador e palavra-passe após criar o cliente (Editar).';
     selectedClientId = null;
     openFormPanel(clientFormPanel);
   }
@@ -522,6 +563,16 @@
     document.getElementById('cfNif').value = client.nif || '';
     document.getElementById('cfAddress').value = client.address || '';
     document.getElementById('cfNotes').value = client.notes || '';
+    const portalUser = document.getElementById('cfPortalUser');
+    const portalPass = document.getElementById('cfPortalPass');
+    const portalHint = document.getElementById('cfPortalPassHint');
+    if (portalUser) portalUser.value = client.portalUsername || '';
+    if (portalPass) portalPass.value = '';
+    if (portalHint) {
+      portalHint.textContent = client.hasPortalPassword
+        ? 'Já tem palavra-passe. Deixe vazio para manter, ou escreva nova.'
+        : 'Sem palavra-passe de portal.';
+    }
     selectedClientId = client.id;
     openFormPanel(clientFormPanel);
   }
@@ -530,6 +581,39 @@
   document.getElementById('cfCancel').addEventListener('click', function () {
     closeFormPanel(clientFormPanel);
   });
+
+  const btnBulkNext = document.getElementById('btnBulkNext');
+  if (btnBulkNext) {
+    btnBulkNext.addEventListener('click', async function () {
+      if (!confirm('Gerar próximo período para clientes activos com vencimento nos próximos 7 dias?')) return;
+      try {
+        const data = await api('/clients/period', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ action: 'bulk_next', withinDays: 7 }),
+        });
+        const n = data.created != null ? data.created : 0;
+        alert(n + ' período(s) criado(s).');
+        await fetchClients();
+      } catch (err) {
+        if (err.message !== '401') {
+          alert('Erro: ' + err.message);
+          console.error(err);
+        }
+      }
+    });
+  }
+
+  const sumChurnCard = document.getElementById('sumChurnCard');
+  if (sumChurnCard) {
+    sumChurnCard.addEventListener('click', function () {
+      currentFilter = 'churn';
+      document.querySelectorAll('#clientFilters .filter-chip').forEach(function (el) {
+        el.classList.toggle('active', el.getAttribute('data-filter') === 'churn');
+      });
+      renderClients();
+    });
+  }
 
   clientForm.addEventListener('submit', async function (e) {
     e.preventDefault();
@@ -548,6 +632,10 @@
       address: document.getElementById('cfAddress').value.trim(),
       notes: document.getElementById('cfNotes').value.trim(),
     };
+    const portalUserEl = document.getElementById('cfPortalUser');
+    const portalPassEl = document.getElementById('cfPortalPass');
+    if (portalUserEl) payload.portalUsername = portalUserEl.value.trim();
+    if (portalPassEl && portalPassEl.value) payload.portalPassword = portalPassEl.value;
 
     try {
       if (id) {
@@ -584,10 +672,14 @@
       ? '<a href="https://' + escapeHtml(client.website.replace(/^https?:\/\//, '')) + '" target="_blank" rel="noopener">' + escapeHtml(client.website) + '</a>'
       : '—';
 
+    const linked = (client.linkedWebsites || []).map(function (w) {
+      return escapeHtml(w.name) + (w.domain ? ' (' + escapeHtml(w.domain) + ')' : '');
+    }).join(', ');
     detailInfo.innerHTML =
       websiteLink + ' · ' + formatMoney(client.monthlyAmount) + '/mês' +
       (client.contactName ? ' · ' + escapeHtml(client.contactName) : '') +
-      (client.phone ? ' · ' + escapeHtml(client.phone) : '');
+      (client.phone ? ' · ' + escapeHtml(client.phone) : '') +
+      (linked ? '<br><span style="opacity:0.75">Sites: ' + linked + '</span>' : '');
 
     openSlide();
 
@@ -604,6 +696,8 @@
     periods.forEach(function (p) {
       const item = document.createElement('div');
       item.className = 'period-item';
+      const invUrl = 'invoice.html?clientId=' + encodeURIComponent(client.id) +
+        '&periodId=' + encodeURIComponent(p.id);
       item.innerHTML =
         '<div>' +
           '<div class="period-dates">' +
@@ -619,6 +713,7 @@
           (p.status === 'pending' || p.status === 'overdue'
             ? '<button type="button" class="admin-btn admin-btn--sm admin-btn--solid btn-mark-paid" data-period="' + escapeHtml(p.id) + '">Marcar pago</button>'
             : '') +
+          '<a class="admin-btn admin-btn--sm" href="' + invUrl + '" target="_blank" rel="noopener">Fatura</a>' +
           '<button type="button" class="admin-btn admin-btn--sm btn-edit-period" data-period="' + escapeHtml(p.id) + '">Editar</button>' +
           '<button type="button" class="admin-btn admin-btn--sm admin-btn--danger btn-delete-period" data-period="' + escapeHtml(p.id) + '">Apagar</button>' +
           (p.pdfUrl
@@ -1313,6 +1408,7 @@
           '<span class="badge ' + statusCls + '">' + escapeHtml(w.status) + '</span>' +
         '</div>' +
         (w.domain ? '<div class="client-row"><span>' + escapeHtml(w.domain) + '</span></div>' : '') +
+        (w.clientName ? '<div class="client-row"><span>Cliente: <strong>' + escapeHtml(w.clientName) + '</strong></span></div>' : '') +
         '<div class="client-row">' +
           '<span>CF: ' + escapeHtml(w.cloudflareEmail || '—') + '</span>' +
           '<span>GH: ' + escapeHtml(w.githubEmail || '—') + '</span>' +
@@ -1363,6 +1459,20 @@
     document.getElementById('wfStatus').value = website ? website.status : 'active';
     document.getElementById('wfUpdates').value = website ? (website.updates || '') : '';
     document.getElementById('wfNotes').value = website ? (website.notes || '') : '';
+    const wfClient = document.getElementById('wfClient');
+    if (wfClient) {
+      const current = website && website.clientId ? website.clientId : '';
+      wfClient.innerHTML = '<option value="">— nenhum —</option>';
+      (clientsCache || []).slice().sort(function (a, b) {
+        return (a.name || '').localeCompare(b.name || '');
+      }).forEach(function (c) {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = c.name;
+        wfClient.appendChild(opt);
+      });
+      wfClient.value = current;
+    }
     openFormPanel(document.getElementById('websiteFormPanel'));
   }
 
@@ -1376,6 +1486,7 @@
   document.getElementById('websiteForm').addEventListener('submit', async function (e) {
     e.preventDefault();
     const id = document.getElementById('wfId').value;
+    const wfClientEl = document.getElementById('wfClient');
     const body = {
       name: document.getElementById('wfName').value.trim(),
       domain: document.getElementById('wfDomain').value.trim(),
@@ -1383,6 +1494,7 @@
       githubAccountId: document.getElementById('wfGithub').value || null,
       cloudinaryAccountId: document.getElementById('wfCloudinary').value || null,
       grokAccountId: document.getElementById('wfGrok').value || null,
+      clientId: wfClientEl && wfClientEl.value ? wfClientEl.value : null,
       status: document.getElementById('wfStatus').value,
       updates: document.getElementById('wfUpdates').value.trim(),
       notes: document.getElementById('wfNotes').value.trim(),

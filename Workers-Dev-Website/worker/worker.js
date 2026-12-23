@@ -15,7 +15,7 @@
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Password',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Password, Authorization',
 };
 
 const MAX_LEADS = 500;
@@ -52,6 +52,62 @@ function addOneMonth(ymd) {
   const lastDay = new Date(ny, nm, 0).getDate();
   const nd = Math.min(d, lastDay);
   return ny + '-' + String(nm).padStart(2, '0') + '-' + String(nd).padStart(2, '0');
+}
+
+function addDaysISO(ymd, days) {
+  const d = new Date(ymd + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function toHex(buf) {
+  return Array.from(new Uint8Array(buf)).map(function (b) {
+    return b.toString(16).padStart(2, '0');
+  }).join('');
+}
+
+async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt, iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return 'pbkdf2$' + toHex(salt) + '$' + toHex(bits);
+}
+
+async function verifyPassword(password, stored) {
+  if (!stored || stored.indexOf('pbkdf2$') !== 0) return false;
+  const parts = stored.split('$');
+  if (parts.length !== 3) return false;
+  const saltHex = parts[1];
+  const hashHex = parts[2];
+  const salt = new Uint8Array(saltHex.match(/.{1,2}/g).map(function (h) { return parseInt(h, 16); }));
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt, iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return toHex(bits) === hashHex;
+}
+
+function sessionToken() {
+  const arr = crypto.getRandomValues(new Uint8Array(24));
+  return toHex(arr);
 }
 
 /* ---------- row mappers (snake → camel) ---------- */
@@ -104,6 +160,7 @@ function mapWebsite(r) {
     githubAccountId: r.github_account_id || null,
     cloudinaryAccountId: r.cloudinary_account_id || null,
     grokAccountId: r.grok_account_id || null,
+    clientId: r.client_id || null,
     notes: r.notes || '',
     updates: r.updates || '',
     status: r.status || 'active',
@@ -128,9 +185,12 @@ function mapClient(r) {
     nif: r.nif || '',
     notes: r.notes || '',
     status: r.status || 'active',
+    portalUsername: r.portal_username || '',
+    hasPortalPassword: !!(r.portal_password_hash),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     periods: [],
+    linkedWebsites: [],
   };
 }
 
@@ -324,16 +384,44 @@ async function loadAllClients(env) {
     if (!byClient[p.client_id]) byClient[p.client_id] = [];
     byClient[p.client_id].push(mapPeriod(p));
   });
+  const { results: sites } = await env.DB.prepare(
+    'SELECT id, name, domain, client_id, status FROM websites WHERE client_id IS NOT NULL'
+  ).all();
+  const sitesByClient = {};
+  (sites || []).forEach(function (s) {
+    if (!sitesByClient[s.client_id]) sitesByClient[s.client_id] = [];
+    sitesByClient[s.client_id].push({
+      id: s.id,
+      name: s.name,
+      domain: s.domain || '',
+      status: s.status || 'active',
+    });
+  });
   clients.forEach(function (c) {
     c.periods = byClient[c.id] || [];
+    c.linkedWebsites = sitesByClient[c.id] || [];
   });
   return clients;
+}
+
+function monthKey(offsetFromCurrent) {
+  const d = new Date();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + offsetFromCurrent);
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0');
 }
 
 function buildSummary(enriched) {
   const today = todayISO();
   const thisMonth = today.slice(0, 7);
   const thisYear = today.slice(0, 4);
+
+  const months = [];
+  for (let i = -5; i <= 0; i++) months.push(monthKey(i));
+  const seriesMap = {};
+  months.forEach(function (m) {
+    seriesMap[m] = { month: m, confirmed: 0, expected: 0 };
+  });
 
   const summary = {
     total: enriched.length,
@@ -343,9 +431,12 @@ function buildSummary(enriched) {
     confirmedThisMonth: 0,
     expectedThisYear: 0,
     confirmedThisYear: 0,
+    churnRisk: 0,
+    monthlySeries: months.map(function (m) { return seriesMap[m]; }),
   };
 
   enriched.forEach(function (c) {
+    if ((c.overdueCount || 0) >= 2) summary.churnRisk += 1;
     if (c.status === 'active') {
       summary.expectedThisYear += (Number(c.monthlyAmount) || 0) * 12;
     }
@@ -364,9 +455,16 @@ function buildSummary(enriched) {
       if (p.status === 'paid' && paidYear === thisYear) {
         summary.confirmedThisYear += Number(p.amount) || 0;
       }
+      if (seriesMap[endMonth] && (p.status === 'pending' || p.status === 'overdue')) {
+        seriesMap[endMonth].expected += Number(p.amount) || 0;
+      }
+      if (seriesMap[paidMonth] && p.status === 'paid') {
+        seriesMap[paidMonth].confirmed += Number(p.amount) || 0;
+      }
     });
   });
 
+  summary.monthlySeries = months.map(function (m) { return seriesMap[m]; });
   return summary;
 }
 
@@ -439,14 +537,43 @@ async function handleUpdateClient(request, env) {
   const notes = body.notes !== undefined ? String(body.notes).trim() : (existing.notes || '');
   const status = body.status === 'active' || body.status === 'paused' || body.status === 'ended'
     ? body.status : existing.status;
+  const portalUsername = body.portalUsername !== undefined
+    ? String(body.portalUsername).trim().toLowerCase()
+    : (existing.portal_username || null);
+  let portalPasswordHash = existing.portal_password_hash || null;
+  if (body.portalPassword !== undefined) {
+    const pwd = String(body.portalPassword || '');
+    if (pwd.length === 0) {
+      portalPasswordHash = null;
+    } else {
+      portalPasswordHash = await hashPassword(pwd);
+    }
+  }
   const now = new Date().toISOString();
 
+  if (portalUsername) {
+    const clash = await env.DB.prepare(
+      'SELECT id FROM clients WHERE portal_username = ? AND id != ?'
+    ).bind(portalUsername, id).first();
+    if (clash) return json({ ok: false, error: 'portal_username already in use' }, 400);
+  }
+
   await env.DB.prepare(
-    `UPDATE clients SET name=?, website=?, start_date=?, monthly_amount=?, plan=?, contact_name=?, phone=?, email=?, address=?, nif=?, notes=?, status=?, updated_at=? WHERE id=?`
-  ).bind(name, website, startDate, monthlyAmount, plan, contactName, phone, email, address, nif, notes, status, now, id).run();
+    `UPDATE clients SET name=?, website=?, start_date=?, monthly_amount=?, plan=?, contact_name=?, phone=?, email=?, address=?, nif=?, notes=?, status=?, portal_username=?, portal_password_hash=?, updated_at=? WHERE id=?`
+  ).bind(
+    name, website, startDate, monthlyAmount, plan, contactName, phone, email, address, nif, notes, status,
+    portalUsername || null, portalPasswordHash, now, id
+  ).run();
 
   const client = await loadClientWithPeriods(env, id);
-  return json({ ok: true, client: enrichClient(client) });
+  const enriched = enrichClient(client);
+  const sites = await env.DB.prepare(
+    'SELECT id, name, domain, status FROM websites WHERE client_id = ?'
+  ).bind(id).all();
+  enriched.linkedWebsites = (sites.results || []).map(function (s) {
+    return { id: s.id, name: s.name, domain: s.domain || '', status: s.status || 'active' };
+  });
+  return json({ ok: true, client: enriched });
 }
 
 async function handleDeleteClient(request, env) {
@@ -469,8 +596,61 @@ async function handlePeriod(request, env) {
   try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
 
   const action = String(body.action || '').trim();
+  if (!action) return json({ ok: false, error: 'action required' }, 400);
+
+  if (action === 'bulk_next') {
+    const withinDays = body.withinDays != null ? Number(body.withinDays) : 7;
+    const n = Number.isFinite(withinDays) && withinDays > 0 ? withinDays : 7;
+    const today = todayISO();
+    const cutoff = addDaysISO(today, n);
+    const { results: activeClients } = await env.DB.prepare(
+      "SELECT id, name, monthly_amount FROM clients WHERE status = 'active'"
+    ).all();
+    const created = [];
+    const skipped = [];
+    const now = new Date().toISOString();
+
+    for (const c of (activeClients || [])) {
+      const last = await env.DB.prepare(
+        'SELECT period_end FROM payment_periods WHERE client_id = ? ORDER BY period_end DESC LIMIT 1'
+      ).bind(c.id).first();
+      if (!last) {
+        skipped.push({ id: c.id, name: c.name, reason: 'no_periods' });
+        continue;
+      }
+      const lastEnd = last.period_end;
+      if (lastEnd > cutoff) {
+        skipped.push({ id: c.id, name: c.name, reason: 'not_due', periodEnd: lastEnd });
+        continue;
+      }
+      const futurePending = await env.DB.prepare(
+        "SELECT id FROM payment_periods WHERE client_id = ? AND period_start >= ? AND status = 'pending' LIMIT 1"
+      ).bind(c.id, lastEnd).first();
+      if (futurePending) {
+        skipped.push({ id: c.id, name: c.name, reason: 'already_has_future' });
+        continue;
+      }
+      const periodStart = lastEnd;
+      const periodEnd = addOneMonth(periodStart);
+      const inv = await nextInvoiceNumber(env);
+      const periodId = uid();
+      const amount = Number(c.monthly_amount) || 0;
+      await env.DB.prepare(
+        `INSERT INTO payment_periods (id, client_id, period_start, period_end, amount, status, paid_at, invoice_number, note, pdf_url, pdf_name, created_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, '', NULL, NULL, ?)`
+      ).bind(periodId, c.id, periodStart, periodEnd, amount, inv, now).run();
+      await env.DB.prepare('UPDATE clients SET updated_at=? WHERE id=?').bind(now, c.id).run();
+      created.push({
+        id: c.id,
+        name: c.name,
+        period: { id: periodId, periodStart: periodStart, periodEnd: periodEnd, amount: amount, invoiceNumber: inv },
+      });
+    }
+    return json({ ok: true, created: created.length, clients: created, skipped: skipped });
+  }
+
   const clientId = String(body.clientId || '').trim();
-  if (!action || !clientId) return json({ ok: false, error: 'action and clientId required' }, 400);
+  if (!clientId) return json({ ok: false, error: 'action and clientId required' }, 400);
 
   const clientRow = await env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(clientId).first();
   if (!clientRow) return json({ ok: false, error: 'Client not found' }, 404);
@@ -785,16 +965,20 @@ async function handleSeedGrok(request, env) {
 async function enrichWebsites(env, websites) {
   const { results: accounts } = await env.DB.prepare('SELECT id, email_or_username FROM accounts').all();
   const { results: groks } = await env.DB.prepare('SELECT id, email FROM grok_accounts').all();
+  const { results: clients } = await env.DB.prepare('SELECT id, name FROM clients').all();
   const byId = {};
   (accounts || []).forEach(function (a) { byId[a.id] = a.email_or_username; });
   const grokById = {};
   (groks || []).forEach(function (g) { grokById[g.id] = g.email; });
+  const clientById = {};
+  (clients || []).forEach(function (c) { clientById[c.id] = c.name; });
   return websites.map(function (w) {
     return Object.assign({}, w, {
       cloudflareEmail: w.cloudflareAccountId ? (byId[w.cloudflareAccountId] || null) : null,
       githubEmail: w.githubAccountId ? (byId[w.githubAccountId] || null) : null,
       cloudinaryEmail: w.cloudinaryAccountId ? (byId[w.cloudinaryAccountId] || null) : null,
       grokEmail: w.grokAccountId ? (grokById[w.grokAccountId] || null) : null,
+      clientName: w.clientId ? (clientById[w.clientId] || null) : null,
     });
   });
 }
@@ -813,15 +997,21 @@ async function handleCreateWebsite(request, env) {
   const name = String(body.name || '').trim();
   if (!name) return json({ ok: false, error: 'name required' }, 400);
   const status = WEBSITE_STATUSES.includes(body.status) ? body.status : 'active';
+  const clientId = body.clientId ? String(body.clientId).trim() : null;
+  if (clientId) {
+    const exists = await env.DB.prepare('SELECT id FROM clients WHERE id = ?').bind(clientId).first();
+    if (!exists) return json({ ok: false, error: 'client not found' }, 400);
+  }
   const now = new Date().toISOString();
   const id = uid();
   await env.DB.prepare(
-    `INSERT INTO websites (id, name, domain, cloudflare_account_id, github_account_id, cloudinary_account_id, grok_account_id, notes, updates, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO websites (id, name, domain, cloudflare_account_id, github_account_id, cloudinary_account_id, grok_account_id, client_id, notes, updates, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     id, name, String(body.domain || '').trim(),
     body.cloudflareAccountId || null, body.githubAccountId || null,
     body.cloudinaryAccountId || null, body.grokAccountId || null,
+    clientId,
     String(body.notes || '').trim(), String(body.updates || '').trim(),
     status, now, now
   ).run();
@@ -841,9 +1031,17 @@ async function handleUpdateWebsite(request, env) {
   const status = body.status !== undefined
     ? (WEBSITE_STATUSES.includes(body.status) ? body.status : prev.status)
     : prev.status;
+  let clientId = prev.client_id || null;
+  if (body.clientId !== undefined) {
+    clientId = body.clientId ? String(body.clientId).trim() : null;
+    if (clientId) {
+      const exists = await env.DB.prepare('SELECT id FROM clients WHERE id = ?').bind(clientId).first();
+      if (!exists) return json({ ok: false, error: 'client not found' }, 400);
+    }
+  }
   const now = new Date().toISOString();
   await env.DB.prepare(
-    `UPDATE websites SET name=?, domain=?, cloudflare_account_id=?, github_account_id=?, cloudinary_account_id=?, grok_account_id=?, notes=?, updates=?, status=?, updated_at=? WHERE id=?`
+    `UPDATE websites SET name=?, domain=?, cloudflare_account_id=?, github_account_id=?, cloudinary_account_id=?, grok_account_id=?, client_id=?, notes=?, updates=?, status=?, updated_at=? WHERE id=?`
   ).bind(
     body.name !== undefined ? String(body.name).trim() : prev.name,
     body.domain !== undefined ? String(body.domain).trim() : (prev.domain || ''),
@@ -851,6 +1049,7 @@ async function handleUpdateWebsite(request, env) {
     body.githubAccountId !== undefined ? (body.githubAccountId || null) : prev.github_account_id,
     body.cloudinaryAccountId !== undefined ? (body.cloudinaryAccountId || null) : prev.cloudinary_account_id,
     body.grokAccountId !== undefined ? (body.grokAccountId || null) : prev.grok_account_id,
+    clientId,
     body.notes !== undefined ? String(body.notes).trim() : (prev.notes || ''),
     body.updates !== undefined ? String(body.updates).trim() : (prev.updates || ''),
     status, now, id
@@ -1192,12 +1391,143 @@ async function handleMigrateKvToD1(request, env) {
   return json({ ok: true, migrated: stats });
 }
 
+/* ---------- Invoice (admin) ---------- */
+
+async function handleInvoiceData(request, env) {
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
+  const url = new URL(request.url);
+  const clientId = String(url.searchParams.get('clientId') || '').trim();
+  const periodId = String(url.searchParams.get('periodId') || '').trim();
+  if (!clientId || !periodId) return json({ ok: false, error: 'clientId and periodId required' }, 400);
+
+  const client = await loadClientWithPeriods(env, clientId);
+  if (!client) return json({ ok: false, error: 'Client not found' }, 404);
+  const period = (client.periods || []).find(function (p) { return p.id === periodId; });
+  if (!period) return json({ ok: false, error: 'Period not found' }, 404);
+
+  const status = computePeriodStatus(period);
+  return json({
+    ok: true,
+    invoice: {
+      number: period.invoiceNumber,
+      issuedAt: (period.paidAt || period.createdAt || new Date().toISOString()).slice(0, 10),
+      status: status,
+      periodStart: period.periodStart,
+      periodEnd: period.periodEnd,
+      amount: period.amount,
+      note: period.note || '',
+      client: {
+        name: client.name,
+        contactName: client.contactName,
+        address: client.address,
+        nif: client.nif,
+        email: client.email,
+        phone: client.phone,
+        website: client.website,
+        plan: client.plan,
+      },
+    },
+  });
+}
+
+/* ---------- Portal (client login) ---------- */
+
+async function handlePortalLogin(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, error: 'Invalid JSON' }, 400); }
+  const username = String(body.username || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  if (!username || !password) return json({ ok: false, error: 'username and password required' }, 400);
+
+  const row = await env.DB.prepare(
+    'SELECT * FROM clients WHERE portal_username = ?'
+  ).bind(username).first();
+  if (!row || !row.portal_password_hash) {
+    return json({ ok: false, error: 'Credenciais inválidas' }, 401);
+  }
+  const ok = await verifyPassword(password, row.portal_password_hash);
+  if (!ok) return json({ ok: false, error: 'Credenciais inválidas' }, 401);
+
+  const token = sessionToken();
+  const now = new Date();
+  const expires = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  await env.DB.prepare(
+    'INSERT INTO portal_sessions (token, client_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+  ).bind(token, row.id, expires.toISOString(), now.toISOString()).run();
+
+  // prune old sessions opportunistically
+  await env.DB.prepare('DELETE FROM portal_sessions WHERE expires_at < ?').bind(now.toISOString()).run();
+
+  return json({
+    ok: true,
+    token: token,
+    expiresAt: expires.toISOString(),
+    client: { id: row.id, name: row.name, plan: row.plan || '' },
+  });
+}
+
+async function portalClientFromRequest(request, env) {
+  const auth = request.headers.get('Authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!token) return null;
+  const sess = await env.DB.prepare(
+    'SELECT client_id, expires_at FROM portal_sessions WHERE token = ?'
+  ).bind(token).first();
+  if (!sess) return null;
+  if (sess.expires_at < new Date().toISOString()) {
+    await env.DB.prepare('DELETE FROM portal_sessions WHERE token = ?').bind(token).run();
+    return null;
+  }
+  return loadClientWithPeriods(env, sess.client_id);
+}
+
+async function handlePortalMe(request, env) {
+  const client = await portalClientFromRequest(request, env);
+  if (!client) return json({ ok: false, error: 'Unauthorized' }, 401);
+  const enriched = enrichClient(client);
+  return json({
+    ok: true,
+    client: {
+      id: enriched.id,
+      name: enriched.name,
+      plan: enriched.plan,
+      website: enriched.website,
+      status: enriched.status,
+      periods: (enriched.periods || []).map(function (p) {
+        return {
+          id: p.id,
+          periodStart: p.periodStart,
+          periodEnd: p.periodEnd,
+          amount: p.amount,
+          status: p.status,
+          invoiceNumber: p.invoiceNumber,
+          paidAt: p.paidAt,
+          pdfUrl: p.pdfUrl,
+          pdfName: p.pdfName,
+        };
+      }),
+    },
+  });
+}
+
+async function handlePortalLogout(request, env) {
+  const auth = request.headers.get('Authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (token) {
+    await env.DB.prepare('DELETE FROM portal_sessions WHERE token = ?').bind(token).run();
+  }
+  return json({ ok: true });
+}
+
 /* ---------- Router ---------- */
 
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS });
+      return new Response(null, { status: 204, headers: {
+        ...CORS,
+        'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Password, Authorization',
+      }});
     }
 
     const url = new URL(request.url);
@@ -1215,6 +1545,7 @@ export default {
       if (request.method === 'PUT' && path === '/clients') return await handleUpdateClient(request, env);
       if (request.method === 'DELETE' && path === '/clients') return await handleDeleteClient(request, env);
       if (request.method === 'POST' && path === '/clients/period') return await handlePeriod(request, env);
+      if (request.method === 'GET' && path === '/invoice') return await handleInvoiceData(request, env);
 
       if (request.method === 'GET' && path === '/accounts') return await handleListAccounts(request, env);
       if (request.method === 'POST' && path === '/accounts') return await handleCreateAccount(request, env);
@@ -1243,6 +1574,10 @@ export default {
 
       if (request.method === 'POST' && path === '/upload/sign') return await handleUploadSign(request, env);
       if (request.method === 'POST' && path === '/migrate/kv-to-d1') return await handleMigrateKvToD1(request, env);
+
+      if (request.method === 'POST' && path === '/portal/login') return await handlePortalLogin(request, env);
+      if (request.method === 'GET' && path === '/portal/me') return await handlePortalMe(request, env);
+      if (request.method === 'POST' && path === '/portal/logout') return await handlePortalLogout(request, env);
 
       return json({ ok: false, error: 'Not found' }, 404);
     } catch (err) {
