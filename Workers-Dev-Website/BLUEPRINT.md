@@ -350,3 +350,33 @@ npx wrangler d1 migrations apply workersdev-db --remote
 npx wrangler deploy
 ```
 Then hard-refresh admin / deploy Pages for static files (`invoice.html`, `portal.html`).
+
+---
+
+## 13. Shared portal identity (2026-12-23)
+
+Migration: `worker/migrations/0003_portal_users.sql`
+
+**Goal:** one portal login → all subscription rows (sites/periods) for that person.
+
+### Schema
+- `portal_users` (`id`, `username` UNIQUE, `password_hash`, timestamps)
+- `clients.portal_user_id` → FK to `portal_users` (ON DELETE SET NULL)
+- `portal_sessions.portal_user_id` (new logins; legacy `client_id` still accepted until expiry)
+
+Legacy `clients.portal_username` / `portal_password_hash` kept in sync as mirrors.
+
+### Behaviour
+- Admin **Portal / Grupo** select: none · existing users · + new username
+- Password set on any linked client updates the shared `portal_users` hash and **revokes all sessions** for that identity
+- `POST /portal/login` authenticates against `portal_users` (legacy client-row credentials auto-migrate on first successful login)
+- `GET /portal/me` returns `{ portalUser, clients: [{ id, name, website, plan, status, periods[] }] }`
+- `GET /portal_users` (admin) lists identities + linked client counts
+
+### Deploy
+```bash
+cd worker
+npx wrangler d1 migrations apply workersdev-db --remote
+npx wrangler deploy
+```
+Deploy/sync Pages for updated `admin.html`, `admin.js`, `portal.html`.

@@ -8,11 +8,13 @@
   <style>
     :root {
       --bg: #0b1f5c;
+      --sidebar: #0a1a4a;
       --card: rgba(20, 52, 138, 0.55);
       --border: rgba(255,255,255,0.12);
       --text: #f4f7fc;
       --muted: rgba(244,247,252,0.55);
       --accent: #6b9bff;
+      --accent-strong: #4d82f5;
     }
     * { box-sizing: border-box; }
     body {
@@ -22,10 +24,23 @@
       background: radial-gradient(ellipse at top, #14348a 0%, var(--bg) 55%);
       color: var(--text);
     }
-    .wrap { max-width: 720px; margin: 0 auto; padding: 2rem 1rem 3rem; }
-    .brand { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 1.5rem; }
-    .brand img { width: 36px; height: 36px; border-radius: 8px; }
-    .brand span { font-weight: 700; font-size: 1.1rem; }
+    .hidden { display: none !important; }
+
+    /* Login (centered) */
+    .login-wrap {
+      max-width: 420px;
+      margin: 0 auto;
+      padding: 3rem 1rem 3rem;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 1.5rem;
+      justify-content: center;
+    }
+    .brand img { width: 40px; height: 40px; border-radius: 10px; }
+    .brand span { font-weight: 700; font-size: 1.15rem; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -60,8 +75,121 @@
       font-size: 0.9rem;
     }
     button.primary { background: var(--accent); border-color: var(--accent); color: #0b1f5c; }
-    .error { background: rgba(198,40,40,0.25); border: 1px solid rgba(198,40,40,0.5); color: #ffcdd2; padding: 0.65rem 0.85rem; border-radius: 8px; margin-bottom: 0.85rem; font-size: 0.88rem; }
-    .topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 1rem; }
+    .error {
+      background: rgba(198,40,40,0.25);
+      border: 1px solid rgba(198,40,40,0.5);
+      color: #ffcdd2;
+      padding: 0.65rem 0.85rem;
+      border-radius: 8px;
+      margin-bottom: 0.85rem;
+      font-size: 0.88rem;
+    }
+
+    /* Dashboard shell: full-height sidebar */
+    .shell {
+      display: flex;
+      min-height: 100vh;
+    }
+    .sidebar {
+      width: 260px;
+      flex-shrink: 0;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 1.25rem 1rem;
+    }
+    .sidebar-brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      margin-bottom: 1.25rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-brand img {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      object-fit: cover;
+    }
+    .sidebar-brand-text {
+      font-weight: 700;
+      font-size: 1rem;
+      line-height: 1.2;
+    }
+    .sidebar-brand-sub {
+      font-size: 0.72rem;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .sidebar-client-name {
+      font-size: 1.05rem;
+      font-weight: 600;
+      margin: 0 0 0.25rem;
+      word-break: break-word;
+    }
+    .sidebar-meta {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-bottom: 1.25rem;
+    }
+    .sidebar-nav {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    .sidebar-nav button {
+      width: 100%;
+      justify-content: flex-start;
+      background: transparent;
+      border-color: transparent;
+      color: var(--text);
+      font-weight: 500;
+    }
+    .sidebar-nav button:hover {
+      background: rgba(107,155,255,0.15);
+    }
+    .sidebar-footer {
+      margin-top: auto;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+    }
+    .sidebar-footer button {
+      width: 100%;
+    }
+    .main {
+      flex: 1;
+      padding: 1.5rem 1.5rem 2.5rem;
+      overflow-x: auto;
+      min-width: 0;
+    }
+    .main h2 {
+      margin: 0 0 0.35rem;
+      font-size: 1.25rem;
+    }
+    .section {
+      margin-bottom: 1.5rem;
+    }
+    .section-title {
+      font-size: 0.95rem;
+      font-weight: 600;
+      margin: 0 0 0.65rem;
+      display: flex;
+      align-items: baseline;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .section-title .plan-pill {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.12rem 0.45rem;
+      border-radius: 999px;
+      background: rgba(107,155,255,0.2);
+      color: var(--accent);
+      border: 1px solid rgba(107,155,255,0.35);
+    }
     table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
     th, td { padding: 0.55rem 0.4rem; border-bottom: 1px solid rgba(255,255,255,0.08); text-align: left; }
     th { color: var(--muted); font-weight: 500; font-size: 0.75rem; }
@@ -76,17 +204,28 @@
     .badge--pending { background: rgba(255,193,7,0.2); color: #ffe082; }
     .badge--overdue { background: rgba(198,40,40,0.3); color: #ef9a9a; }
     .badge--cancelled { background: rgba(255,255,255,0.1); color: var(--muted); }
-    .hidden { display: none !important; }
+
+    @media (max-width: 720px) {
+      .shell { flex-direction: column; }
+      .sidebar {
+        width: 100%;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+        padding: 1rem;
+      }
+      .sidebar-nav { display: none; }
+      .main { padding: 1rem 1rem 2rem; }
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
+  <!-- Login -->
+  <div id="loginView" class="login-wrap">
     <div class="brand">
       <img src="assets/logo.png" alt="" onerror="this.style.display='none'">
       <span>Workers Dev · Portal</span>
     </div>
-
-    <div id="loginView" class="card">
+    <div class="card">
       <h1>Entrar</h1>
       <p class="muted" style="margin:0 0 1rem;">Aceda aos seus períodos e faturas.</p>
       <div id="loginError" class="error hidden"></div>
@@ -98,34 +237,34 @@
         <button type="submit" class="primary">Entrar</button>
       </form>
     </div>
+  </div>
 
-    <div id="dashView" class="hidden">
-      <div class="topbar">
+  <!-- Dashboard -->
+  <div id="dashView" class="shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <img src="assets/logo.png" alt="Workers Dev" onerror="this.style.display='none'">
         <div>
-          <h1 id="clientName">—</h1>
-          <p class="muted" id="clientMeta">—</p>
+          <div class="sidebar-brand-text">Workers Dev</div>
+          <div class="sidebar-brand-sub">Portal do cliente</div>
         </div>
+      </div>
+      <div class="sidebar-client-name" id="clientName">—</div>
+      <div class="sidebar-meta" id="clientMeta">—</div>
+      <div class="sidebar-nav">
+        <button type="button" id="navPeriods" disabled>Períodos</button>
+      </div>
+      <div class="sidebar-footer">
         <button type="button" id="btnLogout">Sair</button>
       </div>
-      <div class="card">
-        <p class="muted" style="margin:0 0 0.75rem;">Períodos de manutenção</p>
-        <div id="periodsEmpty" class="muted hidden">Sem períodos.</div>
-        <div style="overflow-x:auto;">
-          <table id="periodsTable" class="hidden">
-            <thead>
-              <tr>
-                <th>Período</th>
-                <th>Valor</th>
-                <th>Estado</th>
-                <th>Fatura</th>
-              </tr>
-            </thead>
-            <tbody id="periodsBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+    </aside>
+    <main class="main">
+      <h2 style="margin-bottom:1rem;">Períodos de manutenção</h2>
+      <div id="periodsEmpty" class="muted hidden">Sem períodos.</div>
+      <div id="periodsSections"></div>
+    </main>
   </div>
+
   <script>
 (function () {
   const API_BASE = 'https://workersdev-contact-api.workersdevao.workers.dev';
@@ -190,46 +329,89 @@
         showLogin(data.error || 'Sessão expirada');
         return;
       }
-      renderClient(data.client);
+      renderPortal(data);
       showDash();
     } catch (e) {
       showLogin('Erro de rede');
     }
   }
 
-  function renderClient(client) {
-    document.getElementById('clientName').textContent = client.name || '—';
-    document.getElementById('clientMeta').textContent =
-      (client.plan ? client.plan + ' · ' : '') + (client.website || '');
+  function renderPortal(data) {
+    const clients = data.clients || [];
+    // Backward compat: old API shape { client: {...} }
+    if (!clients.length && data.client) {
+      clients.push(data.client);
+    }
 
-    const periods = (client.periods || []).slice().sort(function (a, b) {
-      return String(b.periodEnd).localeCompare(String(a.periodEnd));
-    });
+    const displayName = clients.length
+      ? clients[0].name
+      : (data.portalUser && data.portalUser.username) || '—';
+    document.getElementById('clientName').textContent = displayName;
+
+    const siteCount = clients.length;
+    const username = (data.portalUser && data.portalUser.username) || '';
+    document.getElementById('clientMeta').textContent =
+      (username ? '@' + username + ' · ' : '') +
+      (siteCount === 1 ? '1 subscrição' : siteCount + ' subscrições');
+
     const empty = document.getElementById('periodsEmpty');
-    const table = document.getElementById('periodsTable');
-    const body = document.getElementById('periodsBody');
-    body.innerHTML = '';
-    if (!periods.length) {
+    const sections = document.getElementById('periodsSections');
+    sections.innerHTML = '';
+
+    let totalPeriods = 0;
+    clients.forEach(function (c) {
+      totalPeriods += (c.periods || []).length;
+    });
+
+    if (!clients.length || totalPeriods === 0) {
       empty.classList.remove('hidden');
-      table.classList.add('hidden');
       return;
     }
     empty.classList.add('hidden');
-    table.classList.remove('hidden');
-    periods.forEach(function (p) {
-      const tr = document.createElement('tr');
-      let fatura = '—';
-      if (p.pdfUrl) {
-        fatura = '<a class="btn" href="' + escapeHtml(p.pdfUrl) + '" target="_blank" rel="noopener">PDF</a>';
-      } else if (p.invoiceNumber) {
-        fatura = '#' + escapeHtml(String(p.invoiceNumber));
-      }
-      tr.innerHTML =
-        '<td>' + fmtDate(p.periodStart) + ' → ' + fmtDate(p.periodEnd) + '</td>' +
-        '<td>' + money(p.amount) + '</td>' +
-        '<td>' + badge(p.status) + '</td>' +
-        '<td>' + fatura + '</td>';
-      body.appendChild(tr);
+
+    clients.forEach(function (client) {
+      const periods = (client.periods || []).slice().sort(function (a, b) {
+        return String(b.periodEnd).localeCompare(String(a.periodEnd));
+      });
+      if (!periods.length) return;
+
+      const section = document.createElement('div');
+      section.className = 'section card';
+      const title = document.createElement('div');
+      title.className = 'section-title';
+      const siteLabel = client.website || client.name || 'Subscrição';
+      title.innerHTML =
+        escapeHtml(siteLabel) +
+        (client.plan ? ' <span class="plan-pill">' + escapeHtml(client.plan) + '</span>' : '');
+      section.appendChild(title);
+
+      const wrap = document.createElement('div');
+      wrap.style.overflowX = 'auto';
+      const table = document.createElement('table');
+      table.innerHTML =
+        '<thead><tr>' +
+        '<th>Período</th><th>Valor</th><th>Estado</th><th>Fatura</th>' +
+        '</tr></thead>';
+      const tbody = document.createElement('tbody');
+      periods.forEach(function (p) {
+        const tr = document.createElement('tr');
+        let fatura = '—';
+        if (p.pdfUrl) {
+          fatura = '<a class="btn" href="' + escapeHtml(p.pdfUrl) + '" target="_blank" rel="noopener">PDF</a>';
+        } else if (p.invoiceNumber) {
+          fatura = '#' + escapeHtml(String(p.invoiceNumber));
+        }
+        tr.innerHTML =
+          '<td>' + fmtDate(p.periodStart) + ' → ' + fmtDate(p.periodEnd) + '</td>' +
+          '<td>' + money(p.amount) + '</td>' +
+          '<td>' + badge(p.status) + '</td>' +
+          '<td>' + fatura + '</td>';
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      section.appendChild(wrap);
+      sections.appendChild(section);
     });
   }
 

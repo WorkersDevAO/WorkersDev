@@ -536,6 +536,55 @@
   }
 
   /* Client form */
+  let portalUsersCache = [];
+
+  async function loadPortalUsers() {
+    try {
+      const data = await api('/portal_users', { headers: authHeaders() });
+      portalUsersCache = data.portalUsers || [];
+    } catch (err) {
+      if (err.message !== '401') console.error(err);
+      portalUsersCache = [];
+    }
+    fillPortalGroupSelect(null);
+  }
+
+  function fillPortalGroupSelect(selectedId) {
+    const sel = document.getElementById('cfPortalGroup');
+    if (!sel) return;
+    const cur = selectedId != null ? selectedId : sel.value;
+    sel.innerHTML = '';
+    const optNone = document.createElement('option');
+    optNone.value = '';
+    optNone.textContent = '— Nenhum —';
+    sel.appendChild(optNone);
+    portalUsersCache.forEach(function (u) {
+      const opt = document.createElement('option');
+      opt.value = u.id;
+      const n = u.clientCount != null ? u.clientCount : (u.clients ? u.clients.length : 0);
+      opt.textContent = u.username + (n ? ' — ' + n + ' cliente(s)' : '');
+      sel.appendChild(opt);
+    });
+    const optNew = document.createElement('option');
+    optNew.value = '__new__';
+    optNew.textContent = '+ Novo utilizador portal';
+    sel.appendChild(optNew);
+    if (cur) sel.value = cur;
+    togglePortalUserWrap();
+  }
+
+  function togglePortalUserWrap() {
+    const sel = document.getElementById('cfPortalGroup');
+    const wrap = document.getElementById('cfPortalUserWrap');
+    if (!sel || !wrap) return;
+    wrap.style.display = sel.value === '__new__' ? '' : 'none';
+  }
+
+  const cfPortalGroupEl = document.getElementById('cfPortalGroup');
+  if (cfPortalGroupEl) {
+    cfPortalGroupEl.addEventListener('change', togglePortalUserWrap);
+  }
+
   function openNewClientForm() {
     clientFormTitle.textContent = 'Novo cliente';
     clientForm.reset();
@@ -543,9 +592,13 @@
     document.getElementById('cfStatus').value = 'active';
     document.getElementById('cfStartDate').value = new Date().toISOString().slice(0, 10);
     const portalHint = document.getElementById('cfPortalPassHint');
-    if (portalHint) portalHint.textContent = 'Defina utilizador e palavra-passe após criar o cliente (Editar).';
+    if (portalHint) portalHint.textContent = 'Defina o grupo portal após criar o cliente (Editar).';
+    const portalUser = document.getElementById('cfPortalUser');
+    if (portalUser) portalUser.value = '';
+    fillPortalGroupSelect('');
     selectedClientId = null;
     openFormPanel(clientFormPanel);
+    loadPortalUsers();
   }
 
   function openEditClientForm(client) {
@@ -566,15 +619,18 @@
     const portalUser = document.getElementById('cfPortalUser');
     const portalPass = document.getElementById('cfPortalPass');
     const portalHint = document.getElementById('cfPortalPassHint');
-    if (portalUser) portalUser.value = client.portalUsername || '';
+    if (portalUser) portalUser.value = '';
     if (portalPass) portalPass.value = '';
     if (portalHint) {
       portalHint.textContent = client.hasPortalPassword
-        ? 'Já tem palavra-passe. Deixe vazio para manter, ou escreva nova.'
-        : 'Sem palavra-passe de portal.';
+        ? 'Palavra-passe partilhada. Deixe vazio para manter, ou escreva nova (revoga sessões).'
+        : 'Sem palavra-passe. Defina uma para activar o login do portal.';
     }
     selectedClientId = client.id;
     openFormPanel(clientFormPanel);
+    loadPortalUsers().then(function () {
+      fillPortalGroupSelect(client.portalUserId || '');
+    });
   }
 
   document.getElementById('btnNewClient').addEventListener('click', openNewClientForm);
@@ -632,9 +688,20 @@
       address: document.getElementById('cfAddress').value.trim(),
       notes: document.getElementById('cfNotes').value.trim(),
     };
+    const portalGroupEl = document.getElementById('cfPortalGroup');
     const portalUserEl = document.getElementById('cfPortalUser');
     const portalPassEl = document.getElementById('cfPortalPass');
-    if (portalUserEl) payload.portalUsername = portalUserEl.value.trim();
+    if (portalGroupEl) {
+      const g = portalGroupEl.value;
+      if (g === '__new__') {
+        payload.portalUserId = '__new__';
+        payload.portalUsername = portalUserEl ? portalUserEl.value.trim() : '';
+      } else if (g === '') {
+        payload.portalUserId = null;
+      } else {
+        payload.portalUserId = g;
+      }
+    }
     if (portalPassEl && portalPassEl.value) payload.portalPassword = portalPassEl.value;
 
     try {

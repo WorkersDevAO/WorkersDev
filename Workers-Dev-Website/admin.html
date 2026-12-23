@@ -641,9 +641,17 @@
                 <label for="cfNotes">Notas internas</label>
                 <textarea id="cfNotes" placeholder="Observações…"></textarea>
               </div>
-              <div class="form-field">
-                <label for="cfPortalUser">Portal utilizador</label>
-                <input type="text" id="cfPortalUser" placeholder="cliente.user" autocomplete="off">
+              <div class="form-field full">
+                <label for="cfPortalGroup">Portal / Grupo</label>
+                <select id="cfPortalGroup">
+                  <option value="">— Nenhum —</option>
+                  <option value="__new__">+ Novo utilizador portal</option>
+                </select>
+                <span style="font-size:0.75rem;color:rgba(244,247,252,0.45);">Um login partilhado entre várias subscrições do mesmo cliente.</span>
+              </div>
+              <div class="form-field" id="cfPortalUserWrap" style="display:none;">
+                <label for="cfPortalUser">Novo utilizador portal</label>
+                <input type="text" id="cfPortalUser" placeholder="ex: wilson" autocomplete="off">
               </div>
               <div class="form-field">
                 <label for="cfPortalPass">Portal palavra-passe</label>

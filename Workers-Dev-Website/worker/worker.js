@@ -185,6 +185,7 @@ function mapClient(r) {
     nif: r.nif || '',
     notes: r.notes || '',
     status: r.status || 'active',
+    portalUserId: r.portal_user_id || null,
     portalUsername: r.portal_username || '',
     hasPortalPassword: !!(r.portal_password_hash),
     createdAt: r.created_at,
@@ -397,9 +398,28 @@ async function loadAllClients(env) {
       status: s.status || 'active',
     });
   });
+  let portalUsers = [];
+  try {
+    const puRes = await env.DB.prepare(
+      'SELECT id, username, password_hash FROM portal_users'
+    ).all();
+    portalUsers = puRes.results || [];
+  } catch (_) {
+    portalUsers = [];
+  }
+  const puById = {};
+  portalUsers.forEach(function (pu) {
+    puById[pu.id] = pu;
+  });
+
   clients.forEach(function (c) {
     c.periods = byClient[c.id] || [];
     c.linkedWebsites = sitesByClient[c.id] || [];
+    if (c.portalUserId && puById[c.portalUserId]) {
+      const pu = puById[c.portalUserId];
+      c.portalUsername = pu.username || c.portalUsername;
+      c.hasPortalPassword = !!(pu.password_hash);
+    }
   });
   return clients;
 }
@@ -537,33 +557,80 @@ async function handleUpdateClient(request, env) {
   const notes = body.notes !== undefined ? String(body.notes).trim() : (existing.notes || '');
   const status = body.status === 'active' || body.status === 'paused' || body.status === 'ended'
     ? body.status : existing.status;
-  const portalUsername = body.portalUsername !== undefined
-    ? String(body.portalUsername).trim().toLowerCase()
-    : (existing.portal_username || null);
-  let portalPasswordHash = existing.portal_password_hash || null;
-  if (body.portalPassword !== undefined) {
-    const pwd = String(body.portalPassword || '');
-    if (pwd.length === 0) {
-      portalPasswordHash = null;
-    } else {
-      portalPasswordHash = await hashPassword(pwd);
-    }
-  }
   const now = new Date().toISOString();
 
-  if (portalUsername) {
-    const clash = await env.DB.prepare(
-      'SELECT id FROM clients WHERE portal_username = ? AND id != ?'
-    ).bind(portalUsername, id).first();
-    if (clash) return json({ ok: false, error: 'portal_username already in use' }, 400);
+  // Portal identity: link/unlink shared portal_user; optional password update (revokes sessions)
+  let portalUserId = existing.portal_user_id || null;
+  let portalUsernameMirror = existing.portal_username || null;
+  let portalPasswordHashMirror = existing.portal_password_hash || null;
+
+  if (body.portalUserId !== undefined) {
+    const raw = body.portalUserId;
+    if (raw === null || raw === '') {
+      portalUserId = null;
+      portalUsernameMirror = null;
+      portalPasswordHashMirror = null;
+    } else if (raw === '__new__') {
+      const uname = String(body.portalUsername || '').trim().toLowerCase();
+      if (!uname) return json({ ok: false, error: 'portalUsername required for new portal user' }, 400);
+      const existingPu = await env.DB.prepare(
+        'SELECT * FROM portal_users WHERE username = ?'
+      ).bind(uname).first();
+      if (existingPu) {
+        portalUserId = existingPu.id;
+        portalUsernameMirror = existingPu.username;
+        portalPasswordHashMirror = existingPu.password_hash || null;
+      } else {
+        const newId = uid();
+        await env.DB.prepare(
+          'INSERT INTO portal_users (id, username, password_hash, created_at, updated_at) VALUES (?, ?, NULL, ?, ?)'
+        ).bind(newId, uname, now, now).run();
+        portalUserId = newId;
+        portalUsernameMirror = uname;
+        portalPasswordHashMirror = null;
+      }
+    } else {
+      const pu = await env.DB.prepare('SELECT * FROM portal_users WHERE id = ?').bind(String(raw)).first();
+      if (!pu) return json({ ok: false, error: 'portal user not found' }, 400);
+      portalUserId = pu.id;
+      portalUsernameMirror = pu.username;
+      portalPasswordHashMirror = pu.password_hash || null;
+    }
   }
 
+  if (body.portalPassword !== undefined && portalUserId) {
+    const pwd = String(body.portalPassword || '');
+    if (pwd.length === 0) {
+      await env.DB.prepare(
+        'UPDATE portal_users SET password_hash = NULL, updated_at = ? WHERE id = ?'
+      ).bind(now, portalUserId).run();
+      portalPasswordHashMirror = null;
+      await env.DB.prepare('DELETE FROM portal_sessions WHERE portal_user_id = ?').bind(portalUserId).run();
+    } else {
+      const hash = await hashPassword(pwd);
+      await env.DB.prepare(
+        'UPDATE portal_users SET password_hash = ?, updated_at = ? WHERE id = ?'
+      ).bind(hash, now, portalUserId).run();
+      portalPasswordHashMirror = hash;
+      // Revoke all sessions for this portal identity
+      await env.DB.prepare('DELETE FROM portal_sessions WHERE portal_user_id = ?').bind(portalUserId).run();
+    }
+  }
+
+  // Keep legacy columns in sync for one deploy cycle / admin display
   await env.DB.prepare(
-    `UPDATE clients SET name=?, website=?, start_date=?, monthly_amount=?, plan=?, contact_name=?, phone=?, email=?, address=?, nif=?, notes=?, status=?, portal_username=?, portal_password_hash=?, updated_at=? WHERE id=?`
+    `UPDATE clients SET name=?, website=?, start_date=?, monthly_amount=?, plan=?, contact_name=?, phone=?, email=?, address=?, nif=?, notes=?, status=?, portal_user_id=?, portal_username=?, portal_password_hash=?, updated_at=? WHERE id=?`
   ).bind(
     name, website, startDate, monthlyAmount, plan, contactName, phone, email, address, nif, notes, status,
-    portalUsername || null, portalPasswordHash, now, id
+    portalUserId, portalUsernameMirror, portalPasswordHashMirror, now, id
   ).run();
+
+  // Sync mirror username/hash on sibling clients sharing the same portal_user_id
+  if (portalUserId) {
+    await env.DB.prepare(
+      'UPDATE clients SET portal_username = ?, portal_password_hash = ?, updated_at = ? WHERE portal_user_id = ?'
+    ).bind(portalUsernameMirror, portalPasswordHashMirror, now, portalUserId).run();
+  }
 
   const client = await loadClientWithPeriods(env, id);
   const enriched = enrichClient(client);
@@ -1430,7 +1497,45 @@ async function handleInvoiceData(request, env) {
   });
 }
 
-/* ---------- Portal (client login) ---------- */
+/* ---------- Portal users (admin list) + client portal ---------- */
+
+function mapPortalUser(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    username: r.username,
+    hasPassword: !!(r.password_hash),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+async function handleListPortalUsers(request, env) {
+  if (!checkAdmin(request, env)) return json({ ok: false, error: 'Unauthorized' }, 401);
+  const { results } = await env.DB.prepare(
+    'SELECT * FROM portal_users ORDER BY username ASC'
+  ).all();
+  const users = (results || []).map(mapPortalUser);
+  if (!users.length) return json({ ok: true, portalUsers: [] });
+
+  const { results: links } = await env.DB.prepare(
+    'SELECT id, name, website, portal_user_id FROM clients WHERE portal_user_id IS NOT NULL'
+  ).all();
+  const byPu = {};
+  (links || []).forEach(function (c) {
+    if (!byPu[c.portal_user_id]) byPu[c.portal_user_id] = [];
+    byPu[c.portal_user_id].push({
+      id: c.id,
+      name: c.name,
+      website: c.website || '',
+    });
+  });
+  users.forEach(function (u) {
+    u.clients = byPu[u.id] || [];
+    u.clientCount = u.clients.length;
+  });
+  return json({ ok: true, portalUsers: users });
+}
 
 async function handlePortalLogin(request, env) {
   let body;
@@ -1439,55 +1544,133 @@ async function handlePortalLogin(request, env) {
   const password = String(body.password || '');
   if (!username || !password) return json({ ok: false, error: 'username and password required' }, 400);
 
-  const row = await env.DB.prepare(
-    'SELECT * FROM clients WHERE portal_username = ?'
+  let pu = await env.DB.prepare(
+    'SELECT * FROM portal_users WHERE username = ?'
   ).bind(username).first();
-  if (!row || !row.portal_password_hash) {
+
+  // Legacy fallback: client-row credentials not yet migrated
+  if (!pu) {
+    const legacy = await env.DB.prepare(
+      'SELECT * FROM clients WHERE portal_username = ? AND portal_password_hash IS NOT NULL LIMIT 1'
+    ).bind(username).first();
+    if (legacy) {
+      const okLegacy = await verifyPassword(password, legacy.portal_password_hash);
+      if (!okLegacy) return json({ ok: false, error: 'Credenciais inválidas' }, 401);
+      const nowIso = new Date().toISOString();
+      const newId = uid();
+      await env.DB.prepare(
+        'INSERT INTO portal_users (id, username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+      ).bind(newId, username, legacy.portal_password_hash, nowIso, nowIso).run();
+      await env.DB.prepare(
+        'UPDATE clients SET portal_user_id = ? WHERE portal_username = ?'
+      ).bind(newId, username).run();
+      pu = { id: newId, username: username, password_hash: legacy.portal_password_hash };
+    }
+  }
+
+  if (!pu || !pu.password_hash) {
     return json({ ok: false, error: 'Credenciais inválidas' }, 401);
   }
-  const ok = await verifyPassword(password, row.portal_password_hash);
+  const ok = await verifyPassword(password, pu.password_hash);
   if (!ok) return json({ ok: false, error: 'Credenciais inválidas' }, 401);
 
   const token = sessionToken();
   const now = new Date();
   const expires = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-  await env.DB.prepare(
-    'INSERT INTO portal_sessions (token, client_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
-  ).bind(token, row.id, expires.toISOString(), now.toISOString()).run();
+  // client_id kept NOT NULL for schema compat — store first linked client or portal user id placeholder
+  const firstClient = await env.DB.prepare(
+    'SELECT id FROM clients WHERE portal_user_id = ? ORDER BY created_at ASC LIMIT 1'
+  ).bind(pu.id).first();
+  const anchorClientId = firstClient ? firstClient.id : pu.id;
 
-  // prune old sessions opportunistically
+  await env.DB.prepare(
+    'INSERT INTO portal_sessions (token, client_id, portal_user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).bind(token, anchorClientId, pu.id, expires.toISOString(), now.toISOString()).run();
+
   await env.DB.prepare('DELETE FROM portal_sessions WHERE expires_at < ?').bind(now.toISOString()).run();
 
   return json({
     ok: true,
     token: token,
     expiresAt: expires.toISOString(),
-    client: { id: row.id, name: row.name, plan: row.plan || '' },
+    portalUser: { id: pu.id, username: pu.username },
   });
 }
 
-async function portalClientFromRequest(request, env) {
+async function portalUserIdFromRequest(request, env) {
   const auth = request.headers.get('Authorization') || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   if (!token) return null;
   const sess = await env.DB.prepare(
-    'SELECT client_id, expires_at FROM portal_sessions WHERE token = ?'
+    'SELECT client_id, portal_user_id, expires_at FROM portal_sessions WHERE token = ?'
   ).bind(token).first();
   if (!sess) return null;
   if (sess.expires_at < new Date().toISOString()) {
     await env.DB.prepare('DELETE FROM portal_sessions WHERE token = ?').bind(token).run();
     return null;
   }
-  return loadClientWithPeriods(env, sess.client_id);
+  if (sess.portal_user_id) return sess.portal_user_id;
+  // Legacy session: map client → portal_user_id
+  if (sess.client_id) {
+    const c = await env.DB.prepare('SELECT portal_user_id FROM clients WHERE id = ?').bind(sess.client_id).first();
+    if (c && c.portal_user_id) return c.portal_user_id;
+    return 'legacy:' + sess.client_id;
+  }
+  return null;
 }
 
 async function handlePortalMe(request, env) {
-  const client = await portalClientFromRequest(request, env);
-  if (!client) return json({ ok: false, error: 'Unauthorized' }, 401);
-  const enriched = enrichClient(client);
-  return json({
-    ok: true,
-    client: {
+  const portalUserId = await portalUserIdFromRequest(request, env);
+  if (!portalUserId) return json({ ok: false, error: 'Unauthorized' }, 401);
+
+  // Legacy single-client session
+  if (String(portalUserId).indexOf('legacy:') === 0) {
+    const clientId = String(portalUserId).slice(7);
+    const client = await loadClientWithPeriods(env, clientId);
+    if (!client) return json({ ok: false, error: 'Unauthorized' }, 401);
+    const enriched = enrichClient(client);
+    return json({
+      ok: true,
+      portalUser: { id: null, username: enriched.portalUsername || '' },
+      clients: [{
+        id: enriched.id,
+        name: enriched.name,
+        plan: enriched.plan,
+        website: enriched.website,
+        status: enriched.status,
+        periods: (enriched.periods || []).map(function (p) {
+          return {
+            id: p.id,
+            periodStart: p.periodStart,
+            periodEnd: p.periodEnd,
+            amount: p.amount,
+            status: p.status,
+            invoiceNumber: p.invoiceNumber,
+            paidAt: p.paidAt,
+            pdfUrl: p.pdfUrl,
+            pdfName: p.pdfName,
+          };
+        }),
+      }],
+    });
+  }
+
+  const pu = await env.DB.prepare('SELECT * FROM portal_users WHERE id = ?').bind(portalUserId).first();
+  if (!pu) return json({ ok: false, error: 'Unauthorized' }, 401);
+
+  const { results: clientRows } = await env.DB.prepare(
+    'SELECT * FROM clients WHERE portal_user_id = ? ORDER BY created_at ASC'
+  ).bind(portalUserId).all();
+
+  const clientsOut = [];
+  for (let i = 0; i < (clientRows || []).length; i++) {
+    const mapped = mapClient(clientRows[i]);
+    const { results: periods } = await env.DB.prepare(
+      'SELECT * FROM payment_periods WHERE client_id = ? ORDER BY period_end DESC'
+    ).bind(mapped.id).all();
+    mapped.periods = (periods || []).map(mapPeriod);
+    const enriched = enrichClient(mapped);
+    clientsOut.push({
       id: enriched.id,
       name: enriched.name,
       plan: enriched.plan,
@@ -1506,7 +1689,13 @@ async function handlePortalMe(request, env) {
           pdfName: p.pdfName,
         };
       }),
-    },
+    });
+  }
+
+  return json({
+    ok: true,
+    portalUser: { id: pu.id, username: pu.username },
+    clients: clientsOut,
   });
 }
 
@@ -1575,6 +1764,7 @@ export default {
       if (request.method === 'POST' && path === '/upload/sign') return await handleUploadSign(request, env);
       if (request.method === 'POST' && path === '/migrate/kv-to-d1') return await handleMigrateKvToD1(request, env);
 
+      if (request.method === 'GET' && path === '/portal_users') return await handleListPortalUsers(request, env);
       if (request.method === 'POST' && path === '/portal/login') return await handlePortalLogin(request, env);
       if (request.method === 'GET' && path === '/portal/me') return await handlePortalMe(request, env);
       if (request.method === 'POST' && path === '/portal/logout') return await handlePortalLogout(request, env);
