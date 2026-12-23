@@ -2,7 +2,7 @@
   "name": "Devchat",
   "short_name": "Devchat",
   "description": "Portal do cliente Workers Dev — períodos, faturas e pedidos.",
-  "start_url": "/portal.html",
+  "start_url": "/devchat.html",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",

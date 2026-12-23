@@ -271,7 +271,7 @@ UI: summary strip, filters (Todos / Disponíveis / Em cooldown), live countdown,
 | Contact form page | `contacto.html` |
 | Admin UI | `admin.html`, `admin.js` |
 | Invoice print page | `invoice.html` |
-| Client portal | `portal.html` |
+| Client portal (Devchat) | `devchat.html` |
 | API + persistence | `worker/worker.js`, `worker/wrangler.toml` |
 | Docs | `README.md`, `BLUEPRINT.md` |
 
@@ -349,7 +349,7 @@ cd worker
 npx wrangler d1 migrations apply workersdev-db --remote
 npx wrangler deploy
 ```
-Then hard-refresh admin / deploy Pages for static files (`invoice.html`, `portal.html`).
+Then hard-refresh admin / deploy Pages for static files (`invoice.html`, `devchat.html`).
 
 ---
 
@@ -379,4 +379,4 @@ cd worker
 npx wrangler d1 migrations apply workersdev-db --remote
 npx wrangler deploy
 ```
-Deploy/sync Pages for updated `admin.html`, `admin.js`, `portal.html`.
+Deploy/sync Pages for updated `admin.html`, `admin.js`, `devchat.html`.
