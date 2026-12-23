@@ -2,23 +2,18 @@ name = "workersdev-contact-api"
 main = "worker.js"
 compatibility_date = "2024-11-01"
 
-# KV kept temporarily for one-shot migration from legacy data
+# Legacy KV (for one-shot migration)
 [[kv_namespaces]]
 binding = "LEADS"
 id = "635d03909a9e41219cf309b7814e42c0"
 
-# D1 — create once:
-#   npx wrangler d1 create workersdev-db
-# then put the database_id below and run:
-#   npx wrangler d1 migrations apply workersdev-db --remote
+# D1 primary storage — paste database_id from: npx wrangler d1 create workersdev-db
 [[d1_databases]]
 binding = "DB"
 database_name = "workersdev-db"
-database_id = "3dda04fe-7c76-4315-9af0-65b7ccfb0638"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
 
-# Secrets (set via CLI, never commit):
-#   npx wrangler secret put ADMIN_PASSWORD
-#   npx wrangler secret put RESEND_API_KEY
-#   npx wrangler secret put CLOUDINARY_CLOUD_NAME
-#   npx wrangler secret put CLOUDINARY_API_KEY
-#   npx wrangler secret put CLOUDINARY_API_SECRET
+# Secrets (already set on this Worker if you ran secret put earlier on the correct account):
+#   ADMIN_PASSWORD, RESEND_API_KEY
+#   CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET

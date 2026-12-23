@@ -620,6 +620,7 @@
             ? '<button type="button" class="admin-btn admin-btn--sm admin-btn--solid btn-mark-paid" data-period="' + escapeHtml(p.id) + '">Marcar pago</button>'
             : '') +
           '<button type="button" class="admin-btn admin-btn--sm btn-edit-period" data-period="' + escapeHtml(p.id) + '">Editar</button>' +
+          '<button type="button" class="admin-btn admin-btn--sm admin-btn--danger btn-delete-period" data-period="' + escapeHtml(p.id) + '">Apagar</button>' +
           (p.pdfUrl
             ? '<a class="admin-btn admin-btn--sm" href="' + escapeHtml(p.pdfUrl) + '" target="_blank" rel="noopener">Ver PDF</a>'
             : '') +
@@ -673,6 +674,26 @@
       const client = clientsCache.find(function (c) { return c.id === selectedClientId; });
       const period = (client && client.periods || []).find(function (p) { return p.id === editBtn.getAttribute('data-period'); });
       if (period) openPeriodForm(period);
+      return;
+    }
+    const delPeriodBtn = e.target.closest('.btn-delete-period');
+    if (delPeriodBtn) {
+      const periodId = delPeriodBtn.getAttribute('data-period');
+      if (!confirm('Apagar este período/fatura? Esta acção não pode ser desfeita.')) return;
+      try {
+        const data = await api('/clients/period', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            action: 'delete',
+            clientId: selectedClientId,
+            periodId: periodId,
+          }),
+        });
+        await refreshClientAfterPeriod(data);
+      } catch (err) {
+        if (err.message !== '401') alert('Erro: ' + err.message);
+      }
       return;
     }
     const btn = e.target.closest('.btn-mark-paid');

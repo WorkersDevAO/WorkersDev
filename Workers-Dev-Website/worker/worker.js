@@ -541,8 +541,16 @@ async function handlePeriod(request, env) {
       body.pdfName ? String(body.pdfName).trim() : null,
       now
     ).run();
+  } else if (action === 'delete') {
+    const periodId = String(body.periodId || '').trim();
+    if (!periodId) return json({ ok: false, error: 'periodId required' }, 400);
+    const r = await env.DB.prepare(
+      'DELETE FROM payment_periods WHERE id = ? AND client_id = ?'
+    ).bind(periodId, clientId).run();
+    if (!r.meta || r.meta.changes === 0) return json({ ok: false, error: 'Period not found' }, 404);
   } else {
     return json({ ok: false, error: 'Unknown action' }, 400);
+
   }
 
   await env.DB.prepare('UPDATE clients SET updated_at=? WHERE id=?').bind(now, clientId).run();
